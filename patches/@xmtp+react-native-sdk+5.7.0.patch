@@ -1,0 +1,124 @@
+diff --git a/node_modules/@xmtp/react-native-sdk/android/build.gradle b/node_modules/@xmtp/react-native-sdk/android/build.gradle
+index 5a9df29..c54ec84 100644
+--- a/node_modules/@xmtp/react-native-sdk/android/build.gradle
++++ b/node_modules/@xmtp/react-native-sdk/android/build.gradle
+@@ -77,6 +77,10 @@ android {
+     jvmTarget = JavaVersion.VERSION_17.majorVersion
+   }
+ 
++  buildFeatures {
++    buildConfig = true
++  }
++
+   defaultConfig {
+     minSdkVersion safeExtGet("minSdkVersion", 23)
+     targetSdkVersion safeExtGet("targetSdkVersion", 31)
+diff --git a/node_modules/@xmtp/react-native-sdk/android/src/main/java/expo/modules/xmtpreactnativesdk/XMTPModule.kt b/node_modules/@xmtp/react-native-sdk/android/src/main/java/expo/modules/xmtpreactnativesdk/XMTPModule.kt
+index 53a9353..aba5c89 100644
+--- a/node_modules/@xmtp/react-native-sdk/android/src/main/java/expo/modules/xmtpreactnativesdk/XMTPModule.kt
++++ b/node_modules/@xmtp/react-native-sdk/android/src/main/java/expo/modules/xmtpreactnativesdk/XMTPModule.kt
+@@ -12,6 +12,7 @@ import expo.modules.kotlin.exception.Exceptions
+ import expo.modules.kotlin.functions.Coroutine
+ import expo.modules.kotlin.modules.Module
+ import expo.modules.kotlin.modules.ModuleDefinition
++import expo.modules.kotlin.modules.ModuleDefinitionBuilder
+ import expo.modules.xmtpreactnativesdk.wrappers.ArchiveMetadataWrapper
+ import expo.modules.xmtpreactnativesdk.wrappers.AvailableArchiveWrapper
+ import expo.modules.xmtpreactnativesdk.wrappers.AuthParamsWrapper
+@@ -254,6 +255,18 @@ class XMTPModule : Module() {
+ 
+ 
+     override fun definition() = ModuleDefinition {
++        definitionPart1()
++        definitionPart2()
++        definitionPart3()
++        definitionPart4()
++        definitionPart5()
++        definitionPart6()
++        definitionPart7()
++        definitionPart8()
++    }
++
++    // Split out of definition() to stay under the JVM 64 KB method size limit.
++    private fun ModuleDefinitionBuilder.definitionPart1() {
+         Name("XMTP")
+ 
+         OnCreate {
+@@ -502,6 +515,9 @@ class XMTPModule : Module() {
+                 signer = null
+             }
+         }
++    }
++
++    private fun ModuleDefinitionBuilder.definitionPart2() {
+ 
+         AsyncFunction("revokeAllOtherInstallations") Coroutine { installationId: String, walletParams: String, publicIdentity: String ->
+             withContext(Dispatchers.IO) {
+@@ -746,6 +762,9 @@ class XMTPModule : Module() {
+ 
+             }
+         }
++    }
++
++    private fun ModuleDefinitionBuilder.definitionPart3() {
+ 
+         AsyncFunction("ffiStaticAddEcdsaSignature") Coroutine { signatureType: String, signatureBytes: List<Int> ->
+             withContext(Dispatchers.IO) {
+@@ -988,6 +1007,9 @@ class XMTPModule : Module() {
+                 }
+             }
+         }
++    }
++
++    private fun ModuleDefinitionBuilder.definitionPart4() {
+ 
+         AsyncFunction("getHmacKeys") Coroutine { installationId: String ->
+             withContext(Dispatchers.IO) {
+@@ -1223,6 +1245,9 @@ class XMTPModule : Module() {
+                 )
+             }
+         }
++    }
++
++    private fun ModuleDefinitionBuilder.definitionPart5() {
+ 
+         AsyncFunction("prepareEncodedMessage") Coroutine { installationId: String, conversationId: String, encodedContentData: List<Int>, shouldPush: Boolean, noSend: Boolean ->
+             withContext(Dispatchers.IO) {
+@@ -1477,6 +1502,9 @@ class XMTPModule : Module() {
+                 group.removeMembers(peerInboxIds)
+             }
+         }
++    }
++
++    private fun ModuleDefinitionBuilder.definitionPart6() {
+ 
+         AsyncFunction("addGroupMembersByIdentity") Coroutine { installationId: String, groupId: String, peerIdentities: List<String> ->
+             withContext(Dispatchers.IO) {
+@@ -1717,6 +1745,9 @@ class XMTPModule : Module() {
+                 group.addSuperAdmin(inboxId)
+             }
+         }
++    }
++
++    private fun ModuleDefinitionBuilder.definitionPart7() {
+ 
+         AsyncFunction("removeAdmin") Coroutine { clientInstallationId: String, groupId: String, inboxId: String ->
+             withContext(Dispatchers.IO) {
+@@ -1962,6 +1993,9 @@ class XMTPModule : Module() {
+                 ConversationDebugInfoWrapper.encode(conversation.getDebugInformation())
+             }
+         }
++    }
++
++    private fun ModuleDefinitionBuilder.definitionPart8() {
+ 
+         AsyncFunction("leaveGroup") Coroutine { clientInstallationId: String, groupId: String ->
+             withContext(Dispatchers.IO) {
+@@ -2207,6 +2241,7 @@ class XMTPModule : Module() {
+     }
+ 
+ 
++
+     //
+     // Helpers
+     //

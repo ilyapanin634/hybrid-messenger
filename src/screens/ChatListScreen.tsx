@@ -1,0 +1,332 @@
+import React, { useCallback, useMemo, useState } from 'react';
+import {
+  FlatList,
+  Platform,
+  StyleSheet,
+  Text,
+  TouchableOpacity,
+  View,
+} from 'react-native';
+import { SafeAreaView } from 'react-native-safe-area-context';
+import { useNavigation } from '@react-navigation/native';
+import type { NativeStackNavigationProp } from '@react-navigation/native-stack';
+import { Chat, useChatStore } from '../store/useChatStore';
+import type { RootStackParamList } from '../navigation/types';
+import { SAVED_CHAT_ID } from '../store/savedMessages';
+import { BookmarkIcon, ProfileIcon } from '../components/chat/HeaderIcons';
+import { showChatMenu } from '../components/chat/messageMenu';
+import SwipeableRow from '../components/chat/SwipeableRow';
+import { useTheme, useThemedStyles } from '../theme/useTheme';
+import type { Palette } from '../theme/colors';
+
+type ChatListNavigationProp = NativeStackNavigationProp<
+  RootStackParamList,
+  'ChatList'
+>;
+
+const keyExtractor = (item: Chat) => item.id;
+
+type ChatRowProps = {
+  item: Chat;
+  onOpen: (chatId: string) => void;
+  onToggleArchive: (chat: Chat) => void;
+};
+
+// Memoized: a new message in one chat re-renders that row only.
+const ChatRow = React.memo(function ChatRowView({
+  item,
+  onOpen,
+  onToggleArchive,
+}: ChatRowProps) {
+  const styles = useThemedStyles(createStyles);
+  const { colors } = useTheme();
+  const isSaved = item.id === SAVED_CHAT_ID;
+  const row = (
+    <TouchableOpacity
+      style={styles.chatRow}
+      onPress={() => onOpen(item.id)}
+      onLongPress={
+        isSaved
+          ? undefined
+          : () => showChatMenu(!!item.isArchived, () => onToggleArchive(item))
+      }
+      testID={`chat-row-${item.id}`}
+    >
+      <View style={styles.avatar}>
+        {isSaved ? (
+          <BookmarkIcon color={colors.onPrimary} notchColor={colors.primary} />
+        ) : (
+          <Text style={styles.avatarText}>
+            {item.name.charAt(0).toUpperCase()}
+          </Text>
+        )}
+      </View>
+      <View style={styles.chatContent}>
+        <Text style={styles.chatName} numberOfLines={1}>
+          {item.name}
+        </Text>
+        <Text style={styles.lastMessage} numberOfLines={1}>
+          {item.lastMessage || 'No messages yet'}
+        </Text>
+      </View>
+      {item.unreadCount > 0 ? (
+        <View style={styles.badge}>
+          <Text style={styles.badgeText}>{item.unreadCount}</Text>
+        </View>
+      ) : null}
+    </TouchableOpacity>
+  );
+  if (isSaved) {
+    return row;
+  }
+  return (
+    <SwipeableRow
+      actionLabel={item.isArchived ? 'Вернуть' : 'Архив'}
+      onAction={() => onToggleArchive(item)}
+      actionTestID={`archive-action-${item.id}`}
+    >
+      {row}
+    </SwipeableRow>
+  );
+});
+
+export default function ChatListScreen() {
+  const styles = useThemedStyles(createStyles);
+  const { colors } = useTheme();
+  const navigation = useNavigation<ChatListNavigationProp>();
+  const allChats = useChatStore(state => state.chats);
+  const setChatArchived = useChatStore(state => state.setChatArchived);
+  const [showArchive, setShowArchive] = useState(false);
+  const archivedCount = useMemo(
+    () => allChats.filter(chat => chat.isArchived).length,
+    [allChats],
+  );
+  // Saved Messages stays pinned above everything else, and is never archived.
+  const chats = useMemo(
+    () =>
+      showArchive
+        ? allChats.filter(chat => chat.isArchived)
+        : [
+            ...allChats.filter(chat => chat.id === SAVED_CHAT_ID),
+            ...allChats.filter(
+              chat => chat.id !== SAVED_CHAT_ID && !chat.isArchived,
+            ),
+          ],
+    [allChats, showArchive],
+  );
+
+  const toggleArchive = useCallback(
+    (chat: Chat) => {
+      setChatArchived(chat.id, !chat.isArchived).catch(() => {
+        console.warn('Failed to change the archive state of a chat');
+      });
+    },
+    [setChatArchived],
+  );
+
+  const openChat = useCallback(
+    (chatId: string) => navigation.navigate('Chat', { chatId }),
+    [navigation],
+  );
+
+  const renderChat = useCallback(
+    ({ item }: { item: Chat }) => (
+      <ChatRow item={item} onOpen={openChat} onToggleArchive={toggleArchive} />
+    ),
+    [openChat, toggleArchive],
+  );
+
+  return (
+    <SafeAreaView style={styles.container} edges={['top', 'left', 'right']}>
+      <View style={styles.header}>
+        <Text style={styles.headerTitle}>Chats</Text>
+        <View style={styles.headerButtons}>
+          <TouchableOpacity
+            style={[styles.addButton, styles.profileButton]}
+            onPress={() => navigation.navigate('Profile')}
+            hitSlop={{ top: 8, bottom: 8, left: 8, right: 8 }}
+            accessibilityRole="button"
+            accessibilityLabel="Профиль"
+            testID="profile-button"
+          >
+            <ProfileIcon color={colors.primary} />
+          </TouchableOpacity>
+          <TouchableOpacity
+            style={styles.addButton}
+            onPress={() => navigation.navigate('AddContact')}
+            hitSlop={{ top: 8, bottom: 8, left: 8, right: 8 }}
+            accessibilityRole="button"
+            accessibilityLabel="Add contact"
+            testID="add-contact-button"
+          >
+            <Text style={styles.addButtonText}>+</Text>
+          </TouchableOpacity>
+        </View>
+      </View>
+      <View style={styles.tabs}>
+        <TouchableOpacity
+          style={[styles.tab, !showArchive && styles.tabActive]}
+          onPress={() => setShowArchive(false)}
+          accessibilityRole="tab"
+          accessibilityState={{ selected: !showArchive }}
+          testID="tab-chats"
+        >
+          <Text style={[styles.tabText, !showArchive && styles.tabTextActive]}>
+            Чаты
+          </Text>
+        </TouchableOpacity>
+        <TouchableOpacity
+          style={[styles.tab, showArchive && styles.tabActive]}
+          onPress={() => setShowArchive(true)}
+          accessibilityRole="tab"
+          accessibilityState={{ selected: showArchive }}
+          testID="tab-archive"
+        >
+          <Text style={[styles.tabText, showArchive && styles.tabTextActive]}>
+            {archivedCount > 0 ? `Архив (${archivedCount})` : 'Архив'}
+          </Text>
+        </TouchableOpacity>
+      </View>
+      <FlatList
+        data={chats}
+        ListEmptyComponent={
+          showArchive ? (
+            <Text style={styles.empty} testID="archive-empty">
+              В архиве пусто
+            </Text>
+          ) : undefined
+        }
+        keyExtractor={keyExtractor}
+        renderItem={renderChat}
+        // Rows are about the same height but grow with the system font size,
+        // so getItemLayout would be wrong for some users; window instead.
+        initialNumToRender={12}
+        maxToRenderPerBatch={10}
+        windowSize={9}
+        removeClippedSubviews={Platform.OS === 'android'}
+        contentContainerStyle={styles.list}
+      />
+    </SafeAreaView>
+  );
+}
+
+const createStyles = (c: Palette) =>
+  StyleSheet.create({
+    container: {
+      flex: 1,
+      backgroundColor: c.background,
+    },
+    header: {
+      flexDirection: 'row',
+      alignItems: 'center',
+      justifyContent: 'space-between',
+      paddingHorizontal: 16,
+      paddingTop: 16,
+      paddingBottom: 8,
+      borderBottomWidth: 1,
+      borderBottomColor: c.border,
+    },
+    headerTitle: {
+      fontSize: 24,
+      fontWeight: '700',
+      color: c.text,
+    },
+    headerButtons: {
+      flexDirection: 'row',
+      alignItems: 'center',
+    },
+    profileButton: {
+      marginRight: 10,
+    },
+    addButton: {
+      width: 36,
+      height: 36,
+      borderRadius: 18,
+      backgroundColor: c.primarySoft,
+      alignItems: 'center',
+      justifyContent: 'center',
+    },
+    addButtonText: {
+      color: c.primary,
+      fontSize: 24,
+      fontWeight: '600',
+      lineHeight: 26,
+    },
+    tabs: {
+      flexDirection: 'row',
+      paddingHorizontal: 16,
+      paddingVertical: 8,
+    },
+    tab: {
+      paddingHorizontal: 14,
+      paddingVertical: 6,
+      borderRadius: 16,
+      marginRight: 8,
+    },
+    tabActive: {
+      backgroundColor: c.primarySoft,
+    },
+    tabText: {
+      fontSize: 14,
+      fontWeight: '600',
+      color: c.textSecondary,
+    },
+    tabTextActive: {
+      color: c.primary,
+    },
+    empty: {
+      textAlign: 'center',
+      color: c.textSecondary,
+      marginTop: 32,
+    },
+    list: {
+      paddingHorizontal: 16,
+      paddingBottom: 16,
+    },
+    chatRow: {
+      flexDirection: 'row',
+      alignItems: 'center',
+      paddingVertical: 12,
+    },
+    avatar: {
+      width: 52,
+      height: 52,
+      borderRadius: 26,
+      backgroundColor: c.primary,
+      alignItems: 'center',
+      justifyContent: 'center',
+    },
+    avatarText: {
+      color: c.onPrimary,
+      fontSize: 20,
+      fontWeight: '600',
+    },
+    chatContent: {
+      flex: 1,
+      marginLeft: 12,
+    },
+    chatName: {
+      fontSize: 16,
+      fontWeight: '600',
+      color: c.text,
+    },
+    lastMessage: {
+      fontSize: 14,
+      color: c.textSecondary,
+      marginTop: 2,
+    },
+    badge: {
+      backgroundColor: c.primary,
+      borderRadius: 12,
+      minWidth: 20,
+      height: 20,
+      alignItems: 'center',
+      justifyContent: 'center',
+      paddingHorizontal: 6,
+    },
+    badgeText: {
+      color: c.onPrimary,
+      fontSize: 12,
+      fontWeight: '700',
+    },
+  });

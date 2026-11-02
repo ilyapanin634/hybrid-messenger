@@ -1,0 +1,340 @@
+import { open } from '@op-engineering/op-sqlite';
+import { DatabaseService } from '../src/services/DatabaseService';
+
+const database = (open as jest.Mock)({ name: 'x' });
+const execute = database.execute as jest.Mock;
+const sql = () => execute.mock.calls.map(call => String(call[0]));
+
+beforeEach(() => execute.mockClear());
+
+// The service opens its own connection; the mock hands out a fresh object per
+// open() call, so take the most recent one.
+const serviceDb = () => {
+  const { results } = (open as jest.Mock).mock;
+  return results[results.length - 1].value;
+};
+
+it('creates the Saved Messages chat on init without a peer address', async () => {
+  await DatabaseService.init();
+
+  const insert = execute.mock.calls.find(call =>
+    /INSERT OR IGNORE INTO chats/.test(String(call[0])),
+  );
+  expect(insert?.[1][0]).toBe('saved-messages');
+  expect(insert?.[1][1]).toBe('Saved Messages');
+});
+
+it('does not let Saved Messages count as history when seeding', async () => {
+  await DatabaseService.init();
+
+  const count = execute.mock.calls.find(call =>
+    /COUNT\(\*\)/.test(String(call[0])),
+  );
+  expect(count?.[1]).toEqual(['saved-messages']);
+});
+
+it('persists the unread count', async () => {
+  await DatabaseService.setUnreadCount('c1', 0);
+
+  expect(sql().some(q => /UPDATE chats SET unreadCount/.test(q))).toBe(true);
+  expect(execute).toHaveBeenCalledWith(expect.any(String), [0, 'c1']);
+});
+
+describe('media and archive columns', () => {
+  it('adds the new columns to older databases', async () => {
+    // Pretend every column is missing: PRAGMA table_info returns no rows.
+    await DatabaseService.init();
+
+    const alters = sql().filter(q => /ALTER TABLE/.test(q));
+    expect(alters.join('\n')).toEqual(
+      expect.stringContaining('ALTER TABLE chats ADD COLUMN isArchived'),
+    );
+    for (const column of [
+      'mediaUrl',
+      'mediaKind',
+      'mediaName',
+      'mediaMime',
+      'mediaSize',
+    ]) {
+      expect(alters.join('\n')).toContain(
+        `ALTER TABLE messages ADD COLUMN ${column}`,
+      );
+    }
+  });
+
+  it('stores the archive flag as 0/1', async () => {
+    await DatabaseService.setChatArchived('c1', true);
+    expect(execute).toHaveBeenLastCalledWith(
+      expect.stringContaining('UPDATE chats SET isArchived'),
+      [1, 'c1'],
+    );
+
+    await DatabaseService.setChatArchived('c1', false);
+    expect(execute).toHaveBeenLastCalledWith(expect.any(String), [0, 'c1']);
+  });
+
+  it('reads archived chats and media messages back', async () => {
+    execute.mockResolvedValueOnce({
+      rows: [
+        {
+          id: 'c1',
+          name: 'A',
+          lastMessage: null,
+          unreadCount: 0,
+          peerAddress: null,
+          isArchived: 1,
+        },
+        {
+          id: 'c2',
+          name: 'B',
+          lastMessage: 'x',
+          unreadCount: 1,
+          isArchived: 0,
+        },
+      ],
+    });
+    const chats = await DatabaseService.getAllChats();
+    expect(chats.map(c => c.isArchived)).toEqual([true, false]);
+
+    execute.mockResolvedValueOnce({
+      rows: [
+        {
+          id: 'm1',
+          chatId: 'c1',
+          text: '',
+          senderId: 'me',
+          timestamp: 5,
+          status: 'sent',
+          mediaUrl: 'file:///a.png',
+          mediaKind: 'image',
+          mediaName: 'a.png',
+          mediaMime: 'image/png',
+          mediaSize: 42,
+        },
+        {
+          id: 'm2',
+          chatId: 'c1',
+          text: 'hi',
+          senderId: 'x',
+          timestamp: 6,
+          status: 'mesh',
+        },
+      ],
+    });
+    const [media, plain] = await DatabaseService.getMessagesForChat('c1');
+    expect(media).toMatchObject({
+      mediaUrl: 'file:///a.png',
+      mediaKind: 'image',
+      mediaName: 'a.png',
+      mediaMime: 'image/png',
+      mediaSize: 42,
+    });
+    expect(plain.mediaUrl).toBeUndefined();
+    expect(plain.mediaSize).toBeUndefined();
+  });
+});
+
+it('writes media fields and a media preview when inserting a message', async () => {
+  const tx = {
+    execute: jest.fn(async (..._args: unknown[]) => ({ rows: [] })),
+  };
+  (serviceDb().transaction as jest.Mock).mockImplementationOnce(
+    async (run: (tx: unknown) => Promise<void>) => run(tx),
+  );
+
+  await DatabaseService.insertMessage({
+    id: 'm1',
+    chatId: 'c1',
+    text: '',
+    senderId: 'me',
+    timestamp: 9,
+    status: 'pending',
+    mediaUrl: 'file:///a.pdf',
+    mediaKind: 'file',
+    mediaName: 'a.pdf',
+    mediaMime: 'application/pdf',
+    mediaSize: 77,
+  });
+
+  const [insert, preview] = tx.execute.mock.calls as unknown as [
+    [string, unknown[]],
+    [string, unknown[]],
+  ];
+  expect(insert[0]).toContain('mediaUrl');
+  expect(insert[1]).toEqual([
+    'm1',
+    'c1',
+    '',
+    'me',
+    9,
+    'pending',
+    'file:///a.pdf',
+    'file',
+    'a.pdf',
+    'application/pdf',
+    77,
+  ]);
+  expect(preview[1]).toEqual(['a.pdf', 9, 'c1']);
+});
+
+it('deletes a message and updates the chat preview in one transaction', async () => {
+  const tx = {
+    execute: jest.fn(async (..._args: unknown[]) => ({ rows: [] })),
+  };
+  (serviceDb().transaction as jest.Mock).mockImplementationOnce(
+    async (run: (tx: unknown) => Promise<void>) => run(tx),
+  );
+
+  await DatabaseService.deleteMessage('c1', 'm1', 'previous');
+
+  expect(tx.execute).toHaveBeenNthCalledWith(
+    1,
+    expect.stringContaining('DELETE FROM messages'),
+    ['m1', 'c1'],
+  );
+  expect(tx.execute).toHaveBeenNthCalledWith(
+    2,
+    expect.stringContaining('UPDATE chats SET lastMessage'),
+    ['previous', 'c1'],
+  );
+});
+
+describe('first launch and sign-out', () => {
+  const seeded = () =>
+    execute.mock.calls.some(call => /COUNT\(\*\)/.test(String(call[0])));
+
+  it('seeds demo data only into a brand-new database', async () => {
+    execute.mockClear();
+    await DatabaseService.init();
+    expect(seeded()).toBe(true);
+
+    execute.mockClear();
+    execute.mockResolvedValueOnce({ rows: [{ name: 'chats' }] });
+    await DatabaseService.init();
+    expect(seeded()).toBe(false);
+  });
+
+  it('reset empties both tables and keeps an empty Saved Messages, atomically', async () => {
+    const tx = {
+      execute: jest.fn(async (..._args: unknown[]) => ({ rows: [] })),
+    };
+    (serviceDb().transaction as jest.Mock).mockImplementationOnce(
+      async (run: (tx: unknown) => Promise<void>) => run(tx),
+    );
+
+    await DatabaseService.reset();
+
+    expect(tx.execute.mock.calls.map(call => String(call[0]))).toEqual([
+      'DELETE FROM messages;',
+      'DELETE FROM chats;',
+      expect.stringContaining('INSERT OR IGNORE INTO chats'),
+    ]);
+    expect(tx.execute).toHaveBeenLastCalledWith(expect.any(String), [
+      'saved-messages',
+      'Saved Messages',
+      '',
+      0,
+      0,
+    ]);
+  });
+
+  it('keeps a failed reset from leaving a half-empty database', async () => {
+    (serviceDb().transaction as jest.Mock).mockRejectedValueOnce(
+      new Error('disk full'),
+    );
+
+    await expect(DatabaseService.reset()).rejects.toThrow('disk full');
+    // Nothing was run outside the (rolled back) transaction.
+    expect(sql().filter(q => /DELETE FROM/.test(q))).toEqual([]);
+  });
+
+  it('seeds demo messages with real hour offsets', async () => {
+    const tx = {
+      execute: jest.fn(async (..._args: unknown[]) => ({ rows: [] })),
+    };
+    (serviceDb().transaction as jest.Mock).mockImplementationOnce(
+      async (run: (tx: unknown) => Promise<void>) => run(tx),
+    );
+    execute.mockResolvedValueOnce({ rows: [] }); // chats table missing
+    execute.mockResolvedValueOnce({ rows: [] }); // (CREATE chats)
+    const before = Date.now();
+
+    await DatabaseService.init();
+
+    const chat1 = tx.execute.mock.calls.find(
+      call => (call[1] as unknown[])?.[0] === 'chat-1',
+    );
+    const updatedAt = (chat1?.[1] as number[])[4];
+    // "an hour ago", not 16 hours ago.
+    expect(before - updatedAt).toBeLessThan(61 * 60 * 1000);
+    expect(before - updatedAt).toBeGreaterThanOrEqual(59 * 60 * 1000);
+  });
+});
+
+describe('indexes', () => {
+  it('indexes messages by chat and time, and chats by recency', async () => {
+    await DatabaseService.init();
+
+    const indexes = sql().filter(q => /CREATE INDEX/.test(q));
+    expect(indexes.join('\n')).toContain('ON messages (chatId, timestamp)');
+    expect(indexes.join('\n')).toContain('ON chats (updatedAt)');
+  });
+});
+
+describe('messageExists', () => {
+  it('looks a message up by id', async () => {
+    execute.mockResolvedValueOnce({ rows: [{ found: 1 }] });
+    expect(await DatabaseService.messageExists('m1')).toBe(true);
+    expect(execute).toHaveBeenLastCalledWith(
+      expect.stringContaining('FROM messages WHERE id = ?'),
+      ['m1'],
+    );
+
+    execute.mockResolvedValueOnce({ rows: [] });
+    expect(await DatabaseService.messageExists('m2')).toBe(false);
+  });
+});
+
+describe('getMessagesForChatPaginated', () => {
+  const row = (id: string, timestamp: number) => ({
+    id,
+    chatId: 'c1',
+    text: id,
+    senderId: 'x',
+    timestamp,
+    status: 'sent',
+  });
+
+  it('queries with the chat id, the limit and the offset, newest first', async () => {
+    await DatabaseService.getMessagesForChatPaginated('c1', 50, 100);
+
+    const call = execute.mock.calls.find(c =>
+      /LIMIT \? OFFSET \?/.test(String(c[0])),
+    );
+    expect(call?.[0]).toMatch(/ORDER BY timestamp DESC, rowid DESC/);
+    expect(call?.[1]).toEqual(['c1', 50, 100]);
+  });
+
+  it('returns the page oldest first', async () => {
+    // SQLite hands the rows back newest first.
+    execute.mockResolvedValueOnce({
+      rows: [row('m3', 3), row('m2', 2), row('m1', 1)],
+    });
+
+    const page = await DatabaseService.getMessagesForChatPaginated('c1', 3, 0);
+
+    expect(page.map(message => message.id)).toEqual(['m1', 'm2', 'm3']);
+  });
+
+  it.each([
+    [0, 0],
+    [-5, 0],
+    [1.5, 0],
+    [50, -1],
+    [50, 2.5],
+  ])('rejects limit %p / offset %p', async (limit, offset) => {
+    await expect(
+      DatabaseService.getMessagesForChatPaginated('c1', limit, offset),
+    ).rejects.toThrow();
+  });
+});
