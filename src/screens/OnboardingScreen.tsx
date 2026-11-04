@@ -1,12 +1,5 @@
 import React, { useEffect, useRef, useState } from 'react';
-import {
-  Platform,
-  ScrollView,
-  StyleSheet,
-  Text,
-  TouchableOpacity,
-  View,
-} from 'react-native';
+import { Platform, ScrollView, StyleSheet, Text, View } from 'react-native';
 import { SafeAreaView } from 'react-native-safe-area-context';
 import * as Clipboard from 'expo-clipboard';
 import type { NativeStackScreenProps } from '@react-navigation/native-stack';
@@ -15,6 +8,7 @@ import { getWalletAddress } from '../services/AccountService';
 import { markOnboardingDone } from '../services/OnboardingService';
 import { useThemedStyles } from '../theme/useTheme';
 import type { Palette } from '../theme/colors';
+import PressableScale from '../components/PressableScale';
 
 type OnboardingScreenProps = NativeStackScreenProps<
   RootStackParamList,
@@ -32,7 +26,10 @@ export default function OnboardingScreen({
   const [copied, setCopied] = useState(false);
   const copiedTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
 
+  const mounted = useRef(true);
+
   useEffect(() => {
+    mounted.current = true;
     let cancelled = false;
     // Creates the wallet on the very first launch.
     getWalletAddress()
@@ -48,6 +45,7 @@ export default function OnboardingScreen({
       });
     return () => {
       cancelled = true;
+      mounted.current = false;
       if (copiedTimer.current) {
         clearTimeout(copiedTimer.current);
       }
@@ -59,6 +57,11 @@ export default function OnboardingScreen({
       return;
     }
     await Clipboard.setStringAsync(address);
+    // The screen may have closed while the clipboard call ran: a timer set
+    // now would never be cleared.
+    if (!mounted.current) {
+      return;
+    }
     setCopied(true);
     if (copiedTimer.current) {
       clearTimeout(copiedTimer.current);
@@ -94,7 +97,7 @@ export default function OnboardingScreen({
               (failed ? 'Не удалось получить адрес' : 'Создаём ключи…')}
           </Text>
         </View>
-        <TouchableOpacity
+        <PressableScale
           style={[styles.outline, !address && styles.disabled]}
           onPress={copyAddress}
           disabled={!address}
@@ -105,21 +108,21 @@ export default function OnboardingScreen({
           <Text style={styles.outlineText}>
             {copied ? 'Скопировано' : 'Скопировать'}
           </Text>
-        </TouchableOpacity>
+        </PressableScale>
         <Text style={styles.hint}>
           Поделитесь адресом, чтобы с вами могли начать чат. Seed-фраза для
           восстановления доступа — в профиле.
         </Text>
       </ScrollView>
       <View style={styles.footer}>
-        <TouchableOpacity
+        <PressableScale
           style={styles.button}
           onPress={start}
           accessibilityRole="button"
           testID="onboarding-start"
         >
           <Text style={styles.buttonText}>Начать работу</Text>
-        </TouchableOpacity>
+        </PressableScale>
       </View>
     </SafeAreaView>
   );

@@ -27,6 +27,8 @@ export type Palette = {
   success: string;
   border: string;
   shadow: string;
+  /** Tint over the blurred (glass) chat header, so its text stays legible. */
+  glass: string;
   /** The dim layer behind modals. */
   overlay: string;
   /** Secondary row action (archive) behind a swiped chat row. */
@@ -71,6 +73,7 @@ export const lightColors: Palette = {
   success: '#2E7D32',
   border: '#E3F2FD',
   shadow: '#0D47A1',
+  glass: 'rgba(255,255,255,0.72)',
   overlay: 'rgba(0,0,0,0.5)',
   swipeAction: '#78909C',
   mediaPlaceholder: '#CFD8DC',
@@ -108,6 +111,7 @@ export const darkColors: Palette = {
   success: '#66BB6A',
   border: '#2A2A2E',
   shadow: '#000000',
+  glass: 'rgba(18,18,18,0.72)',
   overlay: 'rgba(0,0,0,0.7)',
   swipeAction: '#455A64',
   mediaPlaceholder: '#2A2A2E',

@@ -6,7 +6,6 @@ import {
   ScrollView,
   StyleSheet,
   Text,
-  TouchableOpacity,
   View,
 } from 'react-native';
 import { SafeAreaView } from 'react-native-safe-area-context';
@@ -22,6 +21,7 @@ import { useIsOnline } from '../services/NetworkService';
 import ThemeSelector from '../components/ThemeSelector';
 import { useTheme, useThemedStyles } from '../theme/useTheme';
 import type { Palette } from '../theme/colors';
+import PressableScale from '../components/PressableScale';
 
 type ProfileScreenProps = NativeStackScreenProps<RootStackParamList, 'Profile'>;
 
@@ -39,7 +39,10 @@ export default function ProfileScreen({ navigation }: ProfileScreenProps) {
   const [signingOut, setSigningOut] = useState(false);
   const copiedTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
 
+  const mounted = useRef(true);
+
   useEffect(() => {
+    mounted.current = true;
     let cancelled = false;
     getWalletAddress()
       .then(value => {
@@ -50,6 +53,7 @@ export default function ProfileScreen({ navigation }: ProfileScreenProps) {
       .catch(() => console.warn('Could not load the wallet address'));
     return () => {
       cancelled = true;
+      mounted.current = false;
       if (copiedTimer.current) {
         clearTimeout(copiedTimer.current);
       }
@@ -61,6 +65,11 @@ export default function ProfileScreen({ navigation }: ProfileScreenProps) {
       return;
     }
     await Clipboard.setStringAsync(address);
+    // The screen may have closed while the clipboard call ran: a timer set
+    // now would never be cleared.
+    if (!mounted.current) {
+      return;
+    }
     setCopied(true);
     if (copiedTimer.current) {
       clearTimeout(copiedTimer.current);
@@ -68,16 +77,28 @@ export default function ProfileScreen({ navigation }: ProfileScreenProps) {
     copiedTimer.current = setTimeout(() => setCopied(false), COPIED_MS);
   };
 
+  // Bumped whenever the seed window closes. The keychain read is async: if the
+  // window was closed (or the screen left) before it answered, the phrase
+  // must not land in state afterwards and sit in memory, hidden.
+  const seedRequest = useRef(0);
+
   const revealSeed = async () => {
+    const request = seedRequest.current;
     try {
-      setSeed((await getSeedPhrase()) ?? false);
+      const phrase = (await getSeedPhrase()) ?? false;
+      if (mounted.current && request === seedRequest.current) {
+        setSeed(phrase);
+      }
     } catch {
-      Alert.alert('Ошибка', 'Не удалось прочитать seed-фразу');
+      if (mounted.current) {
+        Alert.alert('Ошибка', 'Не удалось прочитать seed-фразу');
+      }
     }
   };
 
   const closeSeed = () => {
     // Drop the phrase from memory as soon as the window closes.
+    seedRequest.current += 1;
     setSeed(null);
     setSeedOpen(false);
   };
@@ -110,7 +131,7 @@ export default function ProfileScreen({ navigation }: ProfileScreenProps) {
   return (
     <SafeAreaView style={styles.container} edges={['top', 'left', 'right']}>
       <View style={styles.header}>
-        <TouchableOpacity
+        <PressableScale
           onPress={() => navigation.goBack()}
           hitSlop={{ top: 8, bottom: 8, left: 8, right: 8 }}
           accessibilityRole="button"
@@ -118,7 +139,7 @@ export default function ProfileScreen({ navigation }: ProfileScreenProps) {
           testID="profile-back"
         >
           <Text style={styles.back}>‹ Back</Text>
-        </TouchableOpacity>
+        </PressableScale>
         <Text style={styles.title}>Профиль</Text>
       </View>
 
@@ -127,7 +148,7 @@ export default function ProfileScreen({ navigation }: ProfileScreenProps) {
         <Text style={styles.address} selectable testID="wallet-address">
           {address ?? '…'}
         </Text>
-        <TouchableOpacity
+        <PressableScale
           style={[styles.button, !address && styles.buttonDisabled]}
           onPress={copyAddress}
           disabled={!address}
@@ -137,7 +158,7 @@ export default function ProfileScreen({ navigation }: ProfileScreenProps) {
           <Text style={styles.buttonText}>
             {copied ? 'Скопировано' : 'Скопировать'}
           </Text>
-        </TouchableOpacity>
+        </PressableScale>
 
         <Text style={styles.label}>Сеть</Text>
         <View style={styles.statusRow} testID="network-status">
@@ -160,16 +181,16 @@ export default function ProfileScreen({ navigation }: ProfileScreenProps) {
         <Text style={styles.label}>Оформление</Text>
         <ThemeSelector />
 
-        <TouchableOpacity
+        <PressableScale
           style={styles.buttonOutline}
           onPress={() => setSeedOpen(true)}
           accessibilityRole="button"
           testID="show-seed"
         >
           <Text style={styles.buttonOutlineText}>Показать Seed-фразу</Text>
-        </TouchableOpacity>
+        </PressableScale>
 
-        <TouchableOpacity
+        <PressableScale
           style={[styles.buttonDanger, signingOut && styles.buttonDisabled]}
           onPress={confirmSignOut}
           disabled={signingOut}
@@ -181,7 +202,7 @@ export default function ProfileScreen({ navigation }: ProfileScreenProps) {
           ) : (
             <Text style={styles.buttonText}>Выйти</Text>
           )}
-        </TouchableOpacity>
+        </PressableScale>
       </ScrollView>
 
       <Modal
@@ -199,14 +220,14 @@ export default function ProfileScreen({ navigation }: ProfileScreenProps) {
             </Text>
 
             {seed === null ? (
-              <TouchableOpacity
+              <PressableScale
                 style={styles.button}
                 onPress={revealSeed}
                 accessibilityRole="button"
                 testID="reveal-seed"
               >
                 <Text style={styles.buttonText}>Показать</Text>
-              </TouchableOpacity>
+              </PressableScale>
             ) : seed === false ? (
               <Text style={styles.hint} testID="seed-unavailable">
                 У этого кошелька нет seed-фразы: он создан в старой версии
@@ -222,14 +243,14 @@ export default function ProfileScreen({ navigation }: ProfileScreenProps) {
               </View>
             )}
 
-            <TouchableOpacity
+            <PressableScale
               style={styles.buttonOutline}
               onPress={closeSeed}
               accessibilityRole="button"
               testID="close-seed"
             >
               <Text style={styles.buttonOutlineText}>Закрыть</Text>
-            </TouchableOpacity>
+            </PressableScale>
           </View>
         </View>
       </Modal>

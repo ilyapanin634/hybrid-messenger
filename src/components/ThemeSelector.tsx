@@ -1,7 +1,8 @@
 import React from 'react';
-import { StyleSheet, Text, TouchableOpacity, View } from 'react-native';
+import { StyleSheet, Text, View } from 'react-native';
 import type { Palette, ThemeMode } from '../theme/colors';
 import { useTheme, useThemedStyles } from '../theme/useTheme';
+import PressableScale from './PressableScale';
 
 export const THEME_OPTIONS: ReadonlyArray<{ mode: ThemeMode; label: string }> =
   [
@@ -24,7 +25,7 @@ export default function ThemeSelector() {
       {THEME_OPTIONS.map(option => {
         const selected = option.mode === mode;
         return (
-          <TouchableOpacity
+          <PressableScale
             key={option.mode}
             style={[styles.segment, selected && styles.segmentSelected]}
             onPress={() => {
@@ -41,7 +42,7 @@ export default function ThemeSelector() {
             >
               {option.label}
             </Text>
-          </TouchableOpacity>
+          </PressableScale>
         );
       })}
     </View>

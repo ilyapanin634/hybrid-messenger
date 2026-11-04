@@ -1,5 +1,6 @@
 // In-memory stand-in for expo-file-system/legacy (a native module).
 export const documentDirectory = 'file:///data/documents/';
+export const cacheDirectory = 'file:///data/cache/';
 
 export const files = new Map<string, { size: number; base64: string }>();
 

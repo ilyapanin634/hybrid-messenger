@@ -212,3 +212,33 @@ describe('sign out', () => {
     );
   });
 });
+
+describe('seed phrase races (audit)', () => {
+  it('drops a phrase that arrives after the window was closed', async () => {
+    let answer!: (phrase: string) => void;
+    account.getSeedPhrase.mockReturnValue(
+      new Promise<string>(resolve => {
+        answer = resolve;
+      }),
+    );
+    const tree = await render();
+    await press(tree, 'show-seed');
+    // Tap "reveal", then close before the keychain answers.
+    let reveal!: Promise<void>;
+    await act(async () => {
+      reveal = tree.root.findByProps({ testID: 'reveal-seed' }).props.onPress();
+    });
+    await press(tree, 'close-seed');
+    await act(async () => {
+      answer(PHRASE);
+      await reveal;
+    });
+
+    // Opening the window again shows the "reveal" step, not the words.
+    await press(tree, 'show-seed');
+    expect(tree.root.findAllByProps({ testID: 'seed-words' })).toHaveLength(0);
+    expect(
+      tree.root.findAllByProps({ testID: 'reveal-seed' }).length,
+    ).toBeGreaterThan(0);
+  });
+});

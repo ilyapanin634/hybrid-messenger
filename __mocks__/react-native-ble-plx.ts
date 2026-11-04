@@ -22,6 +22,11 @@ export class BleManager {
 
   state = jest.fn(async () => radio.bluetoothState);
 
+  onStateChange = jest.fn((listener: (state: string) => void) => {
+    radio.stateListeners.add(listener);
+    return { remove: () => radio.stateListeners.delete(listener) };
+  });
+
   startDeviceScan = jest.fn(
     async (
       _uuids: string[] | null,

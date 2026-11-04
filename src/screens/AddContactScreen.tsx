@@ -1,11 +1,10 @@
-import React, { useState } from 'react';
+import React, { useRef, useState } from 'react';
 import {
   KeyboardAvoidingView,
   Platform,
   StyleSheet,
   Text,
   TextInput,
-  TouchableOpacity,
   View,
 } from 'react-native';
 import { SafeAreaView } from 'react-native-safe-area-context';
@@ -15,6 +14,7 @@ import { useChatStore } from '../store/useChatStore';
 import type { RootStackParamList } from '../navigation/types';
 import { useTheme, useThemedStyles } from '../theme/useTheme';
 import type { Palette } from '../theme/colors';
+import PressableScale from '../components/PressableScale';
 
 type AddContactScreenProps = NativeStackScreenProps<
   RootStackParamList,
@@ -39,16 +39,21 @@ export default function AddContactScreen({
 }: AddContactScreenProps) {
   const styles = useThemedStyles(createStyles);
   const { colors } = useTheme();
-  const chats = useChatStore(state => state.chats);
   const createChat = useChatStore(state => state.createChat);
   const [address, setAddress] = useState('');
   const [name, setName] = useState('');
   const [error, setError] = useState<string | null>(null);
   const [saving, setSaving] = useState(false);
+  // `saving` is state, so a second tap in the same frame still sees false and
+  // would create the same contact twice. A ref changes synchronously.
+  const submitting = useRef(false);
 
   const canSubmit = address.trim().length > 0 && !saving;
 
   const addContact = async () => {
+    if (submitting.current) {
+      return;
+    }
     const peerAddress = normalizePeerAddress(address);
     if (!peerAddress) {
       setError(
@@ -57,14 +62,19 @@ export default function AddContactScreen({
       return;
     }
 
-    const existing = chats.find(
-      chat => chat.peerAddress?.toLowerCase() === peerAddress.toLowerCase(),
-    );
+    // Read the store now, not the render's `chats`: a chat may have been
+    // created since (an incoming message from this address).
+    const existing = useChatStore
+      .getState()
+      .chats.find(
+        chat => chat.peerAddress?.toLowerCase() === peerAddress.toLowerCase(),
+      );
     if (existing) {
       navigation.replace('Chat', { chatId: existing.id });
       return;
     }
 
+    submitting.current = true;
     setSaving(true);
     setError(null);
     try {
@@ -76,13 +86,14 @@ export default function AddContactScreen({
     } catch {
       setError('Could not save the contact. Please try again.');
       setSaving(false);
+      submitting.current = false;
     }
   };
 
   return (
     <SafeAreaView style={styles.container} edges={['top', 'left', 'right']}>
       <View style={styles.header}>
-        <TouchableOpacity
+        <PressableScale
           style={styles.backButton}
           onPress={() => navigation.goBack()}
           hitSlop={{ top: 8, bottom: 8, left: 8, right: 8 }}
@@ -90,7 +101,7 @@ export default function AddContactScreen({
           accessibilityLabel="Back to chats"
         >
           <Text style={styles.backButtonText}>‹ Back</Text>
-        </TouchableOpacity>
+        </PressableScale>
         <Text style={styles.headerTitle}>New contact</Text>
       </View>
       <KeyboardAvoidingView
@@ -139,7 +150,7 @@ export default function AddContactScreen({
           testID="name-input"
         />
 
-        <TouchableOpacity
+        <PressableScale
           style={[styles.addButton, !canSubmit && styles.addButtonDisabled]}
           onPress={addContact}
           disabled={!canSubmit}
@@ -147,7 +158,7 @@ export default function AddContactScreen({
           testID="add-button"
         >
           <Text style={styles.addButtonText}>{saving ? 'Adding…' : 'Add'}</Text>
-        </TouchableOpacity>
+        </PressableScale>
       </KeyboardAvoidingView>
     </SafeAreaView>
   );

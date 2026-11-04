@@ -4,6 +4,7 @@ import { clearXMTPKey, resetXMTP } from './XMTPService';
 import { deleteWallet, getSeedPhrase, loadWallet } from './WalletService';
 import { startServices, stopServices } from '../MessengerService';
 import { resetOnboarding } from './OnboardingService';
+import { resetHistorySync } from './HistorySyncState';
 import { useChatStore } from '../store/useChatStore';
 
 /** The wallet's public address (creates the wallet on first use). */
@@ -40,6 +41,8 @@ export const signOut = async (): Promise<void> => {
   await step(clearAllMedia);
   // The new identity gets its own welcome screen.
   await step(resetOnboarding);
+  // If this wallet is restored later, its history is pulled again.
+  await step(resetHistorySync);
 
   useChatStore.setState({
     chats: [],

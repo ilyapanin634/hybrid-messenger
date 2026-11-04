@@ -192,11 +192,97 @@ it('deletes a message and updates the chat preview in one transaction', async ()
     expect.stringContaining('DELETE FROM messages'),
     ['m1', 'c1'],
   );
+  // Our own copy waiting in the Bluetooth relay queue goes too.
   expect(tx.execute).toHaveBeenNthCalledWith(
     2,
+    'DELETE FROM relay_queue WHERE id = ?;',
+    ['own-m1'],
+  );
+  expect(tx.execute).toHaveBeenNthCalledWith(
+    3,
     expect.stringContaining('UPDATE chats SET lastMessage'),
     ['previous', 'c1'],
   );
+});
+
+describe('relay queue (mesh store-and-forward)', () => {
+  const entry = {
+    id: 'own-m1',
+    kind: 'own' as const,
+    tag: '0011223344556677',
+    recipient: '0xabc',
+    payload: '{"id":"m1"}',
+    envelope: null,
+    hops: 0,
+    createdAt: 1000,
+  };
+
+  it('switches the database to WAL on init', async () => {
+    execute.mockClear();
+    await DatabaseService.init();
+    const statements = execute.mock.calls.map(call => String(call[0]));
+    expect(statements).toContain('PRAGMA journal_mode = WAL;');
+    expect(statements).toContain('PRAGMA synchronous = NORMAL;');
+  });
+
+  it('creates the tables on init', async () => {
+    execute.mockClear();
+    await DatabaseService.init();
+    const statements = execute.mock.calls
+      .map(call => String(call[0]))
+      .join('\n');
+    expect(statements).toContain('CREATE TABLE IF NOT EXISTS relay_queue');
+    expect(statements).toContain('CREATE TABLE IF NOT EXISTS mesh_peers');
+  });
+
+  it('enqueues with bound parameters and keeps an existing entry', async () => {
+    execute.mockClear();
+    await DatabaseService.enqueueRelay(entry);
+    expect(execute).toHaveBeenCalledWith(
+      expect.stringContaining('INSERT OR IGNORE INTO relay_queue'),
+      [
+        'own-m1',
+        'own',
+        '0011223344556677',
+        '0xabc',
+        '{"id":"m1"}',
+        null,
+        0,
+        1000,
+      ],
+    );
+  });
+
+  it('reads live entries oldest first and maps rows', async () => {
+    execute.mockClear();
+    execute.mockResolvedValueOnce({
+      rows: [{ ...entry, envelope: 'QUJD', recipient: null, kind: 'carried' }],
+    });
+    const rows = await DatabaseService.getRelayEntries(500, 10);
+    expect(execute.mock.calls[0][0]).toContain('ORDER BY createdAt ASC');
+    expect(execute.mock.calls[0][1]).toEqual([500, 10]);
+    expect(rows).toEqual([
+      { ...entry, kind: 'carried', recipient: null, envelope: 'QUJD' },
+    ]);
+  });
+
+  it('counts, purges, deletes, and stores peer keys by lower-case address', async () => {
+    execute.mockClear();
+    execute.mockResolvedValueOnce({ rows: [{ count: 3 }] });
+    expect(await DatabaseService.countRelay('carried')).toBe(3);
+    await DatabaseService.purgeRelay(42);
+    await DatabaseService.deleteRelayEntry('x');
+    await DatabaseService.savePeerKey('0xABC', '02ff');
+    execute.mockResolvedValueOnce({ rows: [{ publicKey: '02ff' }] });
+    expect(await DatabaseService.getPeerKey('0xAbC')).toBe('02ff');
+
+    const calls = execute.mock.calls.map(call => call[1]);
+    expect(calls[0]).toEqual(['carried']);
+    expect(calls[1]).toEqual([42]);
+    expect(calls[2]).toEqual(['x']);
+    expect(calls[3]).toEqual(['0xabc', '02ff', expect.any(Number)]);
+    expect(calls[4]).toEqual(['0xabc']);
+  });
 });
 
 describe('first launch and sign-out', () => {
@@ -214,7 +300,7 @@ describe('first launch and sign-out', () => {
     expect(seeded()).toBe(false);
   });
 
-  it('reset empties both tables and keeps an empty Saved Messages, atomically', async () => {
+  it('reset empties every table and keeps an empty Saved Messages, atomically', async () => {
     const tx = {
       execute: jest.fn(async (..._args: unknown[]) => ({ rows: [] })),
     };
@@ -227,6 +313,8 @@ describe('first launch and sign-out', () => {
     expect(tx.execute.mock.calls.map(call => String(call[0]))).toEqual([
       'DELETE FROM messages;',
       'DELETE FROM chats;',
+      'DELETE FROM relay_queue;',
+      'DELETE FROM mesh_peers;',
       expect.stringContaining('INSERT OR IGNORE INTO chats'),
     ]);
     expect(tx.execute).toHaveBeenLastCalledWith(expect.any(String), [

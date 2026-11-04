@@ -2,6 +2,9 @@
     xmlns:tools="http://schemas.android.com/tools">
 
     <uses-permission android:name="android.permission.INTERNET" />
+    <!-- Local "new message" notifications (notifee), asked for at runtime on
+         Android 13+. No push service: they are shown by the app itself. -->
+    <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
 
     <!-- Voice messages: recorded to app storage only while the user holds a
          recording open. -->

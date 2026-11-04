@@ -3,9 +3,9 @@ import {
   ActionSheetIOS,
   Alert,
   AppState,
-  FlatList,
   Image,
   Platform,
+  ScrollView,
   Text,
 } from 'react-native';
 import ReactTestRenderer, { act } from 'react-test-renderer';
@@ -19,6 +19,10 @@ import * as VoiceService from '../src/services/VoiceService';
 import { usePlayer } from '../src/services/VoicePlayer';
 import { DatabaseService } from '../src/services/DatabaseService';
 import * as MessengerService from '../src/MessengerService';
+import { trigger as hapticTrigger } from 'react-native-haptic-feedback';
+import { FlashList } from '@shopify/flash-list';
+import { BlurView } from '@react-native-community/blur';
+import { StyleSheet } from 'react-native';
 
 jest.mock('react-native-safe-area-context', () => {
   const { View } = require('react-native');
@@ -275,9 +279,11 @@ it('animates only messages that arrive while the chat is open', () => {
   expect(animated).toEqual(['new']);
 });
 
+// FlashList scrolls through its inner ScrollView: offset 0 of the inverted
+// list is the newest message.
 it('scrolls to the latest message when content grows', () => {
   const scrollToEnd = jest
-    .spyOn(FlatList.prototype, 'scrollToOffset')
+    .spyOn(ScrollView.prototype, 'scrollTo')
     .mockImplementation(() => {});
   const tree = renderChat();
 
@@ -287,13 +293,13 @@ it('scrolls to the latest message when content grows', () => {
       .props.onContentSizeChange(320, 900);
   });
 
-  expect(scrollToEnd).toHaveBeenCalledWith({ offset: 0, animated: true });
+  expect(scrollToEnd).toHaveBeenCalledWith({ x: 0, y: 0, animated: true });
   scrollToEnd.mockRestore();
 });
 
 it("doesn't yank the user down while they read history", () => {
   const scrollToEnd = jest
-    .spyOn(FlatList.prototype, 'scrollToOffset')
+    .spyOn(ScrollView.prototype, 'scrollTo')
     .mockImplementation(() => {});
   const tree = renderChat();
   const list = tree.root.findByProps({ testID: 'message-list' });
@@ -1076,5 +1082,155 @@ describe('voice messages', () => {
       expect(alert).toHaveBeenCalled();
       Platform.OS = 'ios';
     });
+  });
+});
+
+describe('feel: haptics, glass header, list and input', () => {
+  const haptic = hapticTrigger as jest.Mock;
+
+  beforeEach(() => haptic.mockClear());
+
+  const type = (tree: ReactTestRenderer.ReactTestRenderer, text: string) =>
+    act(() => {
+      tree.root
+        .findByProps({ testID: 'message-input' })
+        .props.onChangeText(text);
+    });
+
+  it('gives a light haptic tap when a message is sent', () => {
+    const tree = renderChat();
+    type(tree, 'Hello');
+
+    act(() => {
+      tree.root.findByProps({ testID: 'send-button' }).props.onPress();
+    });
+
+    expect(haptic).toHaveBeenCalledTimes(1);
+    expect(haptic).toHaveBeenCalledWith('impactLight', expect.any(Object));
+  });
+
+  it('no haptic when there is nothing to send', () => {
+    const tree = renderChat();
+    type(tree, '   ');
+
+    act(() => {
+      tree.root.findByProps({ testID: 'send-button' }).props.onPress();
+    });
+
+    expect(haptic).not.toHaveBeenCalled();
+  });
+
+  it('gives a haptic tap on a long press on a bubble', () => {
+    jest
+      .spyOn(ActionSheetIOS, 'showActionSheetWithOptions')
+      .mockImplementation(() => {});
+    const tree = renderChat();
+
+    act(() => {
+      tree.root.findByProps({ testID: 'bubble-in1' }).props.onLongPress();
+    });
+
+    expect(haptic).toHaveBeenCalledTimes(1);
+  });
+
+  it('draws the header as frosted glass that follows the theme', () => {
+    const tree = renderChat();
+    const blur = tree.root.findByType(BlurView);
+
+    expect(blur.props.blurType).toBe('light');
+    expect(blur.props.blurAmount).toBeGreaterThan(0);
+    const header = tree.root.findByProps({ testID: 'chat-header' });
+    // Floats over the list (absolute) with a translucent tint.
+    const style = StyleSheet.flatten(header.props.style);
+    expect(style.position).toBe('absolute');
+    expect(String(style.backgroundColor)).toMatch(/^rgba\(/);
+  });
+
+  it('keeps room under the floating header for the oldest message', () => {
+    const tree = renderChat();
+
+    act(() => {
+      tree.root
+        .findByProps({ testID: 'chat-header' })
+        .props.onLayout({ nativeEvent: { layout: { height: 96 } } });
+    });
+
+    const footer = tree.root.findByType(FlashList).props.ListFooterComponent;
+    expect(StyleSheet.flatten(footer.props.style).height).toBe(96);
+  });
+
+  it('renders messages in an inverted FlashList, recycling chips and bubbles apart', () => {
+    const tree = renderChat();
+    const list = tree.root.findByType(FlashList);
+
+    expect(list.props.inverted).toBe(true);
+    expect(list.props.getItemType({ type: 'date' })).toBe('date');
+    expect(list.props.getItemType({ type: 'message' })).toBe('message');
+  });
+
+  it('has a large, rounded input with a soft shadow', () => {
+    const tree = renderChat();
+    const style = StyleSheet.flatten(
+      tree.root.findByProps({ testID: 'message-input' }).props.style,
+    );
+
+    expect(style.minHeight).toBeGreaterThanOrEqual(52);
+    expect(style.borderRadius).toBe(style.minHeight / 2);
+    expect(style.shadowOpacity).toBeGreaterThan(0);
+    expect(style.elevation).toBeGreaterThan(0);
+  });
+});
+
+describe('double taps (audit)', () => {
+  afterEach(() => jest.restoreAllMocks());
+
+  it('sends once when Send is tapped twice in the same frame', () => {
+    (MessengerService.sendMessage as jest.Mock).mockClear();
+    const tree = renderChat();
+    act(() => {
+      tree.root
+        .findByProps({ testID: 'message-input' })
+        .props.onChangeText('Hello');
+    });
+
+    // Both presses run before React re-renders with the cleared draft.
+    act(() => {
+      const send = tree.root.findByProps({ testID: 'send-button' }).props
+        .onPress;
+      send();
+      send();
+    });
+
+    expect(MessengerService.sendMessage).toHaveBeenCalledTimes(1);
+  });
+
+  it('opens one picker when the attach menu fires twice', async () => {
+    const pick = MediaService.pickMedia as jest.Mock;
+    pick.mockClear();
+    let choose!: (value: null) => void;
+    pick.mockReturnValue(
+      new Promise(resolve => {
+        choose = resolve;
+      }),
+    );
+    let attach!: (choice: string) => Promise<void>;
+    jest
+      .spyOn(ActionSheetIOS, 'showActionSheetWithOptions')
+      .mockImplementation((_options, callback) => {
+        // Keep the handler: the test calls it twice.
+        attach = () => Promise.resolve(callback(2));
+      });
+    const tree = renderChat();
+    act(() =>
+      tree.root.findByProps({ testID: 'attach-button' }).props.onPress(),
+    );
+
+    await act(async () => {
+      attach('file');
+      attach('file');
+      choose(null);
+    });
+
+    expect(pick).toHaveBeenCalledTimes(1);
   });
 });

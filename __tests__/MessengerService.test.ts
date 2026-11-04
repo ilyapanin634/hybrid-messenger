@@ -51,6 +51,7 @@ jest.mock('../src/services/MeshService', () => ({
   start: jest.fn(),
   stop: jest.fn(async () => {}),
   sendMessage: jest.fn(),
+  forgetQueuedMessage: jest.fn(async () => {}),
 }));
 
 // MessengerService configures NetInfo when it loads; keep that call before
@@ -545,12 +546,12 @@ describe('sendMediaMessage', () => {
     expect(messagesIn('xmtp-chat')[0].status).toBe('failed');
   });
 
-  it('refuses a file over the XMTP inline limit when online', async () => {
+  it('refuses a file over the IPFS limit when online', async () => {
     setNetwork(true, true);
 
     await expect(
-      sendMediaMessage('xmtp-chat', file(700 * 1024 + 1)),
-    ).rejects.toThrow('XMTP');
+      sendMediaMessage('xmtp-chat', file(10 * 1024 * 1024 + 1)),
+    ).rejects.toThrow('максимум 10 МБ');
     expect(insertSpy).not.toHaveBeenCalled();
   });
 
@@ -918,7 +919,7 @@ describe('sending unsent messages when the internet returns', () => {
         mediaUrl: 'file:///data/documents/media/2-b.zip',
         mediaKind: 'file',
         mediaName: 'b.zip',
-        mediaSize: 900 * 1024,
+        mediaSize: 10 * 1024 * 1024 + 1,
       }),
     ]);
     (XMTPService.sendMediaMessage as jest.Mock).mockResolvedValue('ok');

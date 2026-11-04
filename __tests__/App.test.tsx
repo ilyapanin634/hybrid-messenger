@@ -25,6 +25,9 @@ jest.mock('@react-navigation/native', () => ({
   useNavigation: () => ({ navigate: jest.fn() }),
 }));
 
+// Props of every registered screen, from the last render.
+const mockScreens: Record<string, { options?: unknown }> = {};
+
 // The real native stack needs native screens; this stand-in renders only the
 // screen that `initialRouteName` picks, which is what these tests check.
 jest.mock('@react-navigation/native-stack', () => {
@@ -39,6 +42,11 @@ jest.mock('@react-navigation/native-stack', () => {
         initialRouteName: string;
         children: React.ReactElement<{ name: string; component: React.FC }>[];
       }) => {
+        ReactLib.Children.toArray(children).forEach(
+          (child: React.ReactElement<{ name: string; options?: unknown }>) => {
+            mockScreens[child.props.name] = child.props;
+          },
+        );
         const screen = ReactLib.Children.toArray(children).find(
           (child: React.ReactElement<{ name: string }>) =>
             child.props.name === initialRouteName,
@@ -68,6 +76,17 @@ const render = async () => {
 
 test('renders correctly', async () => {
   await render();
+});
+
+test('opens a chat with a slide from the right', async () => {
+  await render();
+
+  expect(mockScreens.Chat.options).toEqual({
+    animation: 'slide_from_right',
+    animationDuration: 280,
+  });
+  // Other screens keep the platform default.
+  expect(mockScreens.ChatList.options).toBeUndefined();
 });
 
 test('shows the welcome screen on the first launch', async () => {

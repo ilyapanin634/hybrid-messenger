@@ -1,13 +1,7 @@
 import React, { useMemo, useRef } from 'react';
-import {
-  Animated,
-  PanResponder,
-  StyleSheet,
-  Text,
-  TouchableOpacity,
-  View,
-} from 'react-native';
+import { Animated, PanResponder, StyleSheet, Text, View } from 'react-native';
 import { useTheme } from '../../theme/useTheme';
+import PressableScale from '../PressableScale';
 
 type SwipeableRowProps = {
   children: React.ReactNode;
@@ -72,7 +66,7 @@ export default function SwipeableRow({
   return (
     <View style={[styles.container, { backgroundColor: colors.background }]}>
       <View style={styles.actionSlot}>
-        <TouchableOpacity
+        <PressableScale
           style={[styles.action, { backgroundColor: colors.swipeAction }]}
           onPress={() => {
             settle(false);
@@ -85,7 +79,7 @@ export default function SwipeableRow({
           <Text style={[styles.actionText, { color: colors.onPrimary }]}>
             {actionLabel}
           </Text>
-        </TouchableOpacity>
+        </PressableScale>
       </View>
       <Animated.View
         style={[

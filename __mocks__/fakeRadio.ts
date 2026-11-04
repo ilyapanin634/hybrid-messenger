@@ -27,6 +27,8 @@ export type FakeRadio = {
   mtu: number;
   // Lets a test corrupt bytes in flight.
   tamper?: (bytes: Uint8Array) => Uint8Array;
+  // BleManager.onStateChange listeners (per phone); see setBluetoothState.
+  stateListeners: Set<(state: string) => void>;
   reset: () => void;
 };
 
@@ -39,6 +41,7 @@ export const radio: FakeRadio = (holder.__fakeRadio ??= {
   reads: [],
   bluetoothState: 'PoweredOn',
   mtu: 185,
+  stateListeners: new Set(),
   reset() {
     this.self = 'device-under-test';
     this.devices.clear();
@@ -47,6 +50,7 @@ export const radio: FakeRadio = (holder.__fakeRadio ??= {
     this.bluetoothState = 'PoweredOn';
     this.mtu = 185;
     this.tamper = undefined;
+    this.stateListeners.clear();
   },
 });
 
@@ -62,4 +66,15 @@ export const deviceFor = (id: string): FakeDevice => {
     radio.devices.set(id, device);
   }
   return device;
+};
+
+/** Switches "Bluetooth" on or off for every phone and tells their listeners. */
+export const setBluetoothState = (state: 'PoweredOn' | 'PoweredOff') => {
+  radio.bluetoothState = state;
+  if (state === 'PoweredOff') {
+    for (const device of radio.devices.values()) {
+      device.advertising = false;
+    }
+  }
+  radio.stateListeners.forEach(listener => listener(state));
 };

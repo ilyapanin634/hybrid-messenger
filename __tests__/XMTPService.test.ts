@@ -10,6 +10,12 @@ jest.mock('../src/services/MediaService', () => ({
   readBase64: jest.fn(async () => 'BASE64DATA'),
 }));
 
+const mockUploadEncryptedFile = jest.fn();
+jest.mock('../src/services/IPFSService', () => ({
+  ...jest.requireActual('../src/services/IPFSService'),
+  uploadEncryptedFile: (...args: unknown[]) => mockUploadEncryptedFile(...args),
+}));
+
 jest.mock('@xmtp/react-native-sdk', () => ({
   Client: { create: mockCreate, inboxStatesForInboxIds: mockInboxStates },
   encryptAttachment: mockEncryptAttachment,
@@ -177,14 +183,14 @@ describe('sendMediaMessage', () => {
     expect(mockEncryptAttachment).not.toHaveBeenCalled();
   });
 
-  it('refuses a large file without file hosting, before any network call', async () => {
-    const { sendMediaMessage, MAX_INLINE_ATTACHMENT_BYTES } = loadService();
+  it('refuses a file over the IPFS limit, before any network call', async () => {
+    const { sendMediaMessage } = loadService();
     const { client } = makeClient();
 
     await expect(
       sendMediaMessage(client as never, RECIPIENT, {
         ...media,
-        size: MAX_INLINE_ATTACHMENT_BYTES + 1,
+        size: 10 * 1024 * 1024 + 1,
       }),
     ).rejects.toThrow('too large');
     expect(client.canMessage).not.toHaveBeenCalled();
@@ -571,8 +577,12 @@ describe('message ids (HybridText)', () => {
     await initializeXMTP();
 
     const [, options] = createMock.mock.calls[0];
-    expect(options.codecs).toHaveLength(1);
-    expect(options.codecs[0].contentType.typeId).toBe('text');
+    expect(
+      options.codecs.map(
+        (codec: { contentType: { typeId: string } }) =>
+          codec.contentType.typeId,
+      ),
+    ).toEqual(['text', 'ipfs-file']);
   });
 
   it('sends plain text as before when there is no message id', async () => {
@@ -634,5 +644,263 @@ describe('message ids (HybridText)', () => {
       senderMessageId: 'msg-1-abc',
       text: 'Hi',
     });
+  });
+});
+
+describe('large files over IPFS', () => {
+  const CID = 'bafkreigh2akiscaildcqabsyg3dfr6chu3fgpregiymsck7e7aqa4s52zy';
+  const KEY = 'c'.repeat(64);
+  const big = {
+    uri: 'file:///data/documents/media/film.mp4',
+    name: 'film.mp4',
+    mime: 'video/mp4',
+    size: 3 * 1024 * 1024,
+  };
+
+  beforeEach(() => {
+    mockUploadEncryptedFile.mockReset();
+    mockUploadEncryptedFile.mockResolvedValue({ cid: CID, key: KEY });
+    mockEncryptAttachment.mockClear();
+  });
+
+  it('uploads the encrypted file and sends only the CID and key over XMTP', async () => {
+    const { sendMediaMessage } = loadService();
+    const { client, dm } = makeClient();
+
+    await sendMediaMessage(client as never, RECIPIENT, big);
+
+    expect(mockUploadEncryptedFile).toHaveBeenCalledWith(big.uri, big.size);
+    expect(dm.send).toHaveBeenCalledWith(
+      {
+        cid: CID,
+        key: KEY,
+        name: 'film.mp4',
+        mime: 'video/mp4',
+        size: big.size,
+      },
+      {
+        contentType: expect.objectContaining({
+          authorityId: 'hybridmessenger.app',
+          typeId: 'ipfs-file',
+        }),
+      },
+    );
+    expect(mockEncryptAttachment).not.toHaveBeenCalled();
+  });
+
+  it('uploads nothing for a recipient who is not on XMTP', async () => {
+    const { sendMediaMessage } = loadService();
+
+    await expect(
+      sendMediaMessage(makeClient(false).client as never, RECIPIENT, big),
+    ).rejects.toThrow('not registered');
+    expect(mockUploadEncryptedFile).not.toHaveBeenCalled();
+  });
+
+  it('fails when the upload fails, and sends nothing', async () => {
+    const { sendMediaMessage } = loadService();
+    const { client, dm } = makeClient();
+    mockUploadEncryptedFile.mockRejectedValue(
+      new Error('IPFS upload failed (HTTP 401)'),
+    );
+
+    await expect(
+      sendMediaMessage(client as never, RECIPIENT, big),
+    ).rejects.toThrow('HTTP 401');
+    expect(dm.send).not.toHaveBeenCalled();
+  });
+
+  it('reads an incoming IPFS file reference', async () => {
+    const { toIncomingMessage } = loadService();
+    mockInboxStates.mockResolvedValue([
+      { identities: [{ kind: 'ETHEREUM', identifier: RECIPIENT }] },
+    ]);
+    const file = { cid: CID, key: KEY, name: 'a.zip', mime: 'x/y', size: 9 };
+
+    const incoming = await toIncomingMessage(
+      { inboxId: 'me-inbox' } as never,
+      {
+        id: 'm9',
+        senderInboxId: 'peer-inbox',
+        sentNs: 5e15,
+        contentTypeId: 'hybridmessenger.app/ipfs-file:1.0',
+        nativeContent: {},
+        content: () => file,
+      } as never,
+    );
+
+    expect(incoming).toEqual({
+      id: 'm9',
+      from: getAddress(RECIPIENT),
+      sentAt: 5e9,
+      ipfsFile: file,
+    });
+  });
+});
+
+describe('syncHistory', () => {
+  const PEER_A = '0x2222222222222222222222222222222222222222';
+  const PEER_B = '0x3333333333333333333333333333333333333333';
+
+  const msg = (
+    id: string,
+    sentMs: number,
+    sender = 'peer',
+    extra: Record<string, unknown> = {},
+  ) => ({
+    id,
+    senderInboxId: sender === 'me' ? 'me-inbox' : `${sender}-inbox`,
+    sentNs: sentMs * 1e6,
+    nativeContent: { text: `text ${id}` },
+    ...extra,
+  });
+
+  // Serves `all` newest first, honouring limit and beforeNs.
+  const dmWith = (peerInbox: string, all: ReturnType<typeof msg>[]) => ({
+    peerInboxId: jest.fn(async () => peerInbox),
+    messages: jest.fn(
+      async (opts: { limit: number; beforeNs?: number; direction: string }) =>
+        [...all]
+          .sort((a, b) => b.sentNs - a.sentNs)
+          .filter(m => opts.beforeNs === undefined || m.sentNs < opts.beforeNs)
+          .slice(0, opts.limit),
+    ),
+  });
+
+  const clientWith = (dms: unknown[]) => ({
+    inboxId: 'me-inbox',
+    conversations: {
+      syncAllConversations: jest.fn(async () => ({})),
+      listDms: jest.fn(async () => dms),
+    },
+  });
+
+  beforeEach(() => {
+    mockInboxStates.mockReset();
+    mockInboxStates.mockImplementation(async (_env, [inboxId]) => [
+      {
+        identities: [
+          {
+            kind: 'ETHEREUM',
+            identifier:
+              inboxId === 'a-inbox'
+                ? PEER_A
+                : inboxId === 'b-inbox'
+                ? PEER_B
+                : 'not-an-address',
+          },
+        ],
+      },
+    ]);
+  });
+
+  it('pulls both directions from every DM, oldest first', async () => {
+    const { syncHistory } = loadService();
+    const client = clientWith([
+      dmWith('a-inbox', [msg('a1', 1000, 'a'), msg('a2', 3000, 'me')]),
+      dmWith('b-inbox', [msg('b1', 2000, 'b')]),
+    ]);
+    const received: unknown[] = [];
+
+    const count = await syncHistory(client as never, m => {
+      received.push(m);
+    });
+
+    expect(client.conversations.syncAllConversations).toHaveBeenCalled();
+    expect(count).toBe(3);
+    expect(received).toEqual([
+      { id: 'a1', sentAt: 1000, text: 'text a1', from: getAddress(PEER_A) },
+      { id: 'b1', sentAt: 2000, text: 'text b1', from: getAddress(PEER_B) },
+      // Own message: `from` names the chat (the peer), flagged `own`.
+      {
+        id: 'a2',
+        sentAt: 3000,
+        text: 'text a2',
+        from: getAddress(PEER_A),
+        own: true,
+      },
+    ]);
+  });
+
+  it('pages back through long conversations and stops at the cap', async () => {
+    const { syncHistory, HISTORY_PAGE_SIZE } = loadService();
+    const all = Array.from({ length: 250 }, (_, i) =>
+      msg(`m${i}`, 10_000 + i, 'a'),
+    );
+    const dm = dmWith('a-inbox', all);
+    const received: { id: string }[] = [];
+
+    await syncHistory(
+      clientWith([dm]) as never,
+      m => {
+        received.push(m);
+      },
+      220,
+    );
+
+    expect(received).toHaveLength(220);
+    // Newest 220, delivered oldest first.
+    expect(received[0].id).toBe('m30');
+    expect(received[219].id).toBe('m249');
+    expect(dm.messages).toHaveBeenCalledTimes(3);
+    expect(dm.messages.mock.calls[0][0]).toMatchObject({
+      limit: HISTORY_PAGE_SIZE,
+      direction: 'DESCENDING',
+    });
+    expect(dm.messages.mock.calls[1][0].beforeNs).toBe((10_000 + 150) * 1e6);
+    expect(dm.messages.mock.calls[2][0].limit).toBe(20);
+  });
+
+  it('skips DMs whose peer has no Ethereum address, and unknown content', async () => {
+    const { syncHistory } = loadService();
+    const received: unknown[] = [];
+
+    await syncHistory(
+      clientWith([
+        dmWith('x-inbox', [msg('x1', 1, 'x')]),
+        dmWith('a-inbox', [
+          msg('reaction', 2, 'a', { nativeContent: { reaction: {} } }),
+          msg('ok', 3, 'a'),
+        ]),
+      ]) as never,
+      m => {
+        received.push(m);
+      },
+    );
+
+    expect(received).toEqual([expect.objectContaining({ id: 'ok' })]);
+  });
+
+  it('carries on when the handler fails for one message', async () => {
+    const { syncHistory } = loadService();
+    jest.spyOn(console, 'warn').mockImplementation(() => {});
+    const seen: string[] = [];
+
+    const count = await syncHistory(
+      clientWith([
+        dmWith('a-inbox', [msg('bad', 1, 'a'), msg('good', 2, 'a')]),
+      ]) as never,
+      async m => {
+        seen.push(m.id);
+        if (m.id === 'bad') {
+          throw new Error('db full');
+        }
+      },
+    );
+
+    expect(seen).toEqual(['bad', 'good']);
+    expect(count).toBe(2);
+  });
+
+  it('fails as a whole when XMTP cannot sync', async () => {
+    const { syncHistory } = loadService();
+    const client = clientWith([]);
+    client.conversations.syncAllConversations.mockRejectedValue(
+      new Error('network down'),
+    );
+
+    await expect(syncHistory(client as never, () => {})).rejects.toThrow(
+      'network down',
+    );
   });
 });

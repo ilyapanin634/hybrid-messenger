@@ -1,12 +1,6 @@
 import React, { useCallback, useMemo, useState } from 'react';
-import {
-  FlatList,
-  Platform,
-  StyleSheet,
-  Text,
-  TouchableOpacity,
-  View,
-} from 'react-native';
+import { StyleSheet, Text, View } from 'react-native';
+import { FlashList } from '@shopify/flash-list';
 import { SafeAreaView } from 'react-native-safe-area-context';
 import { useNavigation } from '@react-navigation/native';
 import type { NativeStackNavigationProp } from '@react-navigation/native-stack';
@@ -18,6 +12,7 @@ import { showChatMenu } from '../components/chat/messageMenu';
 import SwipeableRow from '../components/chat/SwipeableRow';
 import { useTheme, useThemedStyles } from '../theme/useTheme';
 import type { Palette } from '../theme/colors';
+import PressableScale from '../components/PressableScale';
 
 type ChatListNavigationProp = NativeStackNavigationProp<
   RootStackParamList,
@@ -42,8 +37,11 @@ const ChatRow = React.memo(function ChatRowView({
   const { colors } = useTheme();
   const isSaved = item.id === SAVED_CHAT_ID;
   const row = (
-    <TouchableOpacity
+    <PressableScale
       style={styles.chatRow}
+      // A whole row: a gentler press than a button.
+      pressedScale={0.98}
+      pressedOpacity={0.85}
       onPress={() => onOpen(item.id)}
       onLongPress={
         isSaved
@@ -74,13 +72,16 @@ const ChatRow = React.memo(function ChatRowView({
           <Text style={styles.badgeText}>{item.unreadCount}</Text>
         </View>
       ) : null}
-    </TouchableOpacity>
+    </PressableScale>
   );
   if (isSaved) {
     return row;
   }
   return (
     <SwipeableRow
+      // FlashList recycles rows: a row swiped open for one chat must not stay
+      // open when the view is reused for another, so remount it per chat.
+      key={item.id}
       actionLabel={item.isArchived ? 'Вернуть' : 'Архив'}
       onAction={() => onToggleArchive(item)}
       actionTestID={`archive-action-${item.id}`}
@@ -141,7 +142,7 @@ export default function ChatListScreen() {
       <View style={styles.header}>
         <Text style={styles.headerTitle}>Chats</Text>
         <View style={styles.headerButtons}>
-          <TouchableOpacity
+          <PressableScale
             style={[styles.addButton, styles.profileButton]}
             onPress={() => navigation.navigate('Profile')}
             hitSlop={{ top: 8, bottom: 8, left: 8, right: 8 }}
@@ -150,8 +151,8 @@ export default function ChatListScreen() {
             testID="profile-button"
           >
             <ProfileIcon color={colors.primary} />
-          </TouchableOpacity>
-          <TouchableOpacity
+          </PressableScale>
+          <PressableScale
             style={styles.addButton}
             onPress={() => navigation.navigate('AddContact')}
             hitSlop={{ top: 8, bottom: 8, left: 8, right: 8 }}
@@ -160,11 +161,11 @@ export default function ChatListScreen() {
             testID="add-contact-button"
           >
             <Text style={styles.addButtonText}>+</Text>
-          </TouchableOpacity>
+          </PressableScale>
         </View>
       </View>
       <View style={styles.tabs}>
-        <TouchableOpacity
+        <PressableScale
           style={[styles.tab, !showArchive && styles.tabActive]}
           onPress={() => setShowArchive(false)}
           accessibilityRole="tab"
@@ -174,8 +175,8 @@ export default function ChatListScreen() {
           <Text style={[styles.tabText, !showArchive && styles.tabTextActive]}>
             Чаты
           </Text>
-        </TouchableOpacity>
-        <TouchableOpacity
+        </PressableScale>
+        <PressableScale
           style={[styles.tab, showArchive && styles.tabActive]}
           onPress={() => setShowArchive(true)}
           accessibilityRole="tab"
@@ -185,9 +186,9 @@ export default function ChatListScreen() {
           <Text style={[styles.tabText, showArchive && styles.tabTextActive]}>
             {archivedCount > 0 ? `Архив (${archivedCount})` : 'Архив'}
           </Text>
-        </TouchableOpacity>
+        </PressableScale>
       </View>
-      <FlatList
+      <FlashList
         data={chats}
         ListEmptyComponent={
           showArchive ? (
@@ -198,12 +199,8 @@ export default function ChatListScreen() {
         }
         keyExtractor={keyExtractor}
         renderItem={renderChat}
-        // Rows are about the same height but grow with the system font size,
-        // so getItemLayout would be wrong for some users; window instead.
-        initialNumToRender={12}
-        maxToRenderPerBatch={10}
-        windowSize={9}
-        removeClippedSubviews={Platform.OS === 'android'}
+        // FlashList recycles row views instead of mounting new ones, and
+        // measures rows itself (they grow with the system font size).
         contentContainerStyle={styles.list}
       />
     </SafeAreaView>

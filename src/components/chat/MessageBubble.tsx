@@ -1,4 +1,4 @@
-import React, { useEffect, useRef } from 'react';
+import React, { useLayoutEffect, useRef } from 'react';
 import {
   Animated,
   Platform,
@@ -47,19 +47,29 @@ function MessageBubble({
   const styles = useThemedStyles(createStyles);
   const progress = useRef(new Animated.Value(animateIn ? 0 : 1)).current;
 
-  useEffect(() => {
-    if (animateIn) {
-      Animated.spring(progress, {
-        toValue: 1,
-        friction: 7,
-        tension: 90,
-        useNativeDriver: true,
-      }).start();
-    }
+  // Runs per MESSAGE, not per mounted component: FlashList recycles a bubble
+  // for another message by changing its props, so "once on mount" would skip
+  // the new message (no onShown, and a half-finished animation carried over).
+  // A layout effect, so a recycled bubble never paints with the old opacity.
+  useLayoutEffect(() => {
     onShown?.(message.id);
-    // Run once per mounted bubble.
+    if (!animateIn) {
+      progress.setValue(1);
+      return;
+    }
+    progress.setValue(0);
+    const spring = Animated.spring(progress, {
+      toValue: 1,
+      friction: 7,
+      tension: 90,
+      useNativeDriver: true,
+    });
+    spring.start();
+    return () => spring.stop();
+    // Only a different message restarts this; animateIn turns false right
+    // after onShown and must not cut the animation short.
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, []);
+  }, [message.id]);
 
   const animatedStyle = {
     opacity: progress.interpolate({
@@ -124,13 +134,22 @@ function MessageBubble({
         >
           {message.mediaUrl ? (
             <MediaContent
+              // Its own state (an open image viewer) belongs to one message;
+              // a recycled bubble must start fresh.
+              key={`media-${message.id}`}
               message={message}
               isMine={isMine}
               onLongPress={() => onLongPress?.(message.id)}
             />
           ) : null}
           {message.text ? (
-            <MessageText text={message.text} isMine={isMine} />
+            <MessageText
+              // Revealed spoilers belong to one message: a recycled bubble
+              // must not show another message's spoiler uncovered.
+              key={`text-${message.id}`}
+              text={message.text}
+              isMine={isMine}
+            />
           ) : null}
         </Pressable>
         <View style={[styles.meta, isMine ? styles.metaMine : null]}>

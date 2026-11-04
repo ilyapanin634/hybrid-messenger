@@ -17,6 +17,13 @@ import {
 } from '@xmtp/react-native-sdk';
 import { loadWallet } from './WalletService';
 import { readBase64 } from './MediaService';
+import * as IPFSService from './IPFSService';
+import {
+  IPFS_FILE_TYPE,
+  IPFS_FILE_TYPE_ID,
+  IPFSFileCodec,
+  type IPFSFile,
+} from './IPFSFileCodec';
 import {
   HYBRID_TEXT_TYPE,
   HYBRID_TEXT_TYPE_ID,
@@ -24,11 +31,53 @@ import {
   type HybridText,
 } from './HybridTextCodec';
 
+// ─── XMTP: онлайн-транспорт. Как устроено и почему так ────────────────────
+//
+// XMTP — децентрализованная сеть сообщений поверх MLS (тот же протокол
+// сквозного шифрования, что у современных мессенджеров). Мы выбрали её,
+// потому что она не требует своего сервера и логинится обычным
+// Ethereum-кошельком: та же личность, что и в Bluetooth-mesh.
+//
+// Ключевые решения в этом файле:
+//
+// 1. Одна сессия на запуск (initializeXMTP кэширует промис). Каждый
+//    Client.create() без старой базы регистрирует новую «installation», а
+//    XMTP ограничивает их число на inbox. Поэтому и ключ локальной базы XMTP
+//    (DB_KEY_SERVICE) обязан быть постоянным: новый ключ = новая база =
+//    новая installation.
+//
+// 2. Сообщения отправляются только в 1:1 DM (findOrCreateDmWithIdentity) и
+//    только после canMessage: адрес, никогда не заходивший в XMTP, не
+//    получит сообщение, и лучше узнать это сразу (статус failed → mesh/повтор).
+//
+// 3. Свой тип контента HybridText ({id, text}) вместо обычного текста: XMTP
+//    даёт сообщению СВОЙ id, а получателю нужно узнать копию сообщения, уже
+//    пришедшего по Bluetooth. Поэтому наш id едет внутри. У других
+//    XMTP-клиентов есть fallback — они покажут просто текст.
+//
+// 4. Файлы до 700 КБ — внутри сообщения (attachment): лимит XMTP-сообщения
+//    около 1 МБ, а base64 раздувает данные на треть. Больше — через IPFS
+//    (IPFSService): файл шифруется на телефоне, в XMTP уходят только CID и
+//    ключ. Свой файловый сервер мы не держим принципиально.
+//
+// 5. Приём: стрим + догон. Стрим XMTP иногда обрывается молча, поэтому при
+//    закрытии мы открываем его заново через 5 с (и повторяем, пока не
+//    выйдет), а при каждом старте догоняем пропущенное (syncAllConversations +
+//    по 50 сообщений на DM после последнего известного). Дубли при этом
+//    неизбежны — их отсекает MessengerService по id.
+//
+// 6. Адрес отправителя берём из данных личности XMTP (inboxStatesForInboxIds),
+//    а не из содержимого сообщения: содержимое пишет отправитель, и он мог бы
+//    назваться кем угодно.
+
 // `dev` is XMTP's free test network. Debug builds use it; release builds
 // (where __DEV__ is false) talk to the real `production` network, so a shipped
 // app can never end up on the test network by accident.
 export const XMTP_ENV: XMTPEnvironment = __DEV__ ? 'dev' : 'production';
 
+// Ключ шифрования локальной базы XMTP (SQLCipher внутри SDK). Генерируется
+// один раз и живёт в keychain рядом с кошельком: потеряв его, мы теряем и
+// базу (историю, ключи групп), и получаем новую installation (см. п.1 выше).
 // XMTP encrypts its local database with this key. It must stay the same across
 // launches: a new key makes the old database unreadable and registers a new
 // installation, and XMTP limits installations per inbox. Like the wallet key,
@@ -83,6 +132,8 @@ const createSigner = (wallet: BaseWallet): Signer => ({
  * every call, so the app never registers more than one installation at a time.
  */
 export const initializeXMTP = (): Promise<XMTPSession> => {
+  // Кэшируем именно промис, а не готовый клиент: два одновременных вызова
+  // (стрим и отправка на старте) должны дождаться ОДНОГО Client.create().
   if (!session) {
     session = (async () => {
       const wallet = await loadWallet();
@@ -90,10 +141,12 @@ export const initializeXMTP = (): Promise<XMTPSession> => {
       const client = await Client.create(createSigner(wallet), {
         env: XMTP_ENV,
         dbEncryptionKey,
-        codecs: [new HybridTextCodec()],
+        codecs: [new HybridTextCodec(), new IPFSFileCodec()],
       });
       return { client, address: wallet.address };
     })();
+    // Неудачный старт (нет сети) не кэшируется навсегда: следующий вызов
+    // попробует снова.
     session.catch(() => {
       session = null;
     });
@@ -106,6 +159,8 @@ const findDm = async (client: Client, recipientAddress: string) => {
     throw new Error('Recipient is not a valid Ethereum address');
   }
   const recipient = new PublicIdentity(recipientAddress, 'ETHEREUM');
+  // canMessage до создания DM: иначе SDK создал бы «пустой» диалог с
+  // адресом, которого нет в сети, и отправка упала бы позже и непонятнее.
   const reachable = await client.canMessage([recipient]);
   if (!reachable[recipient.identifier]) {
     throw new Error('Recipient is not registered on XMTP');
@@ -161,9 +216,10 @@ export type AttachmentUploader = (encryptedFileUri: string) => Promise<string>;
 /**
  * Sends a file in a 1:1 conversation. Files up to MAX_INLINE_ATTACHMENT_BYTES
  * travel inside the XMTP message itself (the `attachment` content type).
- * Larger files go as a `remoteAttachment`: encrypted locally, uploaded with
- * `upload`, and only the URL and decryption keys go through XMTP. Without an
- * `upload` function, a large file is refused.
+ * Larger ones (up to IPFSService.MAX_IPFS_FILE_BYTES) are encrypted locally
+ * and uploaded to IPFS; only the CID and the key go through XMTP
+ * (IPFSFileCodec). With an `upload` function they go as an XMTP
+ * `remoteAttachment` to that host instead.
  */
 export const sendMediaMessage = async (
   client: Client,
@@ -175,10 +231,11 @@ export const sendMediaMessage = async (
     throw new Error('Recipient is not a valid Ethereum address');
   }
   const inline = media.size <= MAX_INLINE_ATTACHMENT_BYTES;
-  if (!inline && !upload) {
-    throw new Error('Attachment is too large to send without file hosting');
+  if (!inline && !upload && media.size > IPFSService.MAX_IPFS_FILE_BYTES) {
+    throw new Error('Attachment is too large to send');
   }
 
+  // Checked before any upload: nothing leaves the phone for an unreachable peer.
   const dm = await findDm(client, recipientAddress);
 
   if (inline) {
@@ -186,6 +243,23 @@ export const sendMediaMessage = async (
     return dm.send({
       attachment: { filename: media.name, mimeType: media.mime, data },
     });
+  }
+
+  if (!upload) {
+    // Загрузка в IPFS — ПОСЛЕ findDm: если получатель недоступен в XMTP,
+    // файл вообще не покидает телефон (ни байта на чужой узел).
+    const { cid, key } = await IPFSService.uploadEncryptedFile(
+      media.uri,
+      media.size,
+    );
+    const content: IPFSFile = {
+      cid,
+      key,
+      name: media.name,
+      mime: media.mime,
+      size: media.size,
+    };
+    return dm.send(content, { contentType: IPFS_FILE_TYPE });
   }
 
   const encrypted = await encryptAttachment(client.installationId, {
@@ -217,8 +291,17 @@ export type IncomingXMTPMessage = {
   // A file that sits on somebody's server. It is NOT downloaded: that would be
   // a request to something other than XMTP.
   externalAttachment?: { filename: string };
+  // An encrypted file on IPFS (CID + key), downloaded by the receiver.
+  ipfsFile?: IPFSFile;
+  // Only from syncHistory(): a message this account sent (from this or
+  // another installation). Then `from` is the PEER's address, i.e. the chat
+  // it belongs to, not the sender.
+  own?: boolean;
 };
 
+// Кэш inboxId → адрес. Запрос личности — сетевой вызов; без кэша каждый
+// входящий от одного собеседника стоил бы лишний запрос. Первая
+// Ethereum-личность inbox не меняется, поэтому кэш не устаревает.
 // inboxId -> address. An inbox's first Ethereum identity does not change.
 const addressByInbox = new Map<string, string>();
 
@@ -244,37 +327,59 @@ const resolveAddress = async (inboxId: string): Promise<string | null> => {
  * a text or a file from someone else (reactions, receipts, group updates, our
  * own messages).
  */
+type MessageBody = Omit<IncomingXMTPMessage, 'id' | 'from' | 'sentAt'>;
+
+/** What a message carries, or null for content the app does not show. */
+const readBody = (message: DecodedMessage): MessageBody | null => {
+  const content = message.nativeContent;
+  if (message.contentTypeId === HYBRID_TEXT_TYPE_ID) {
+    const { id, text } = message.content() as unknown as HybridText;
+    return { senderMessageId: id, text };
+  }
+  if (message.contentTypeId === IPFS_FILE_TYPE_ID) {
+    return { ipfsFile: message.content() as unknown as IPFSFile };
+  }
+  if (typeof content.text === 'string') {
+    return { text: content.text };
+  }
+  if (content.attachment) {
+    const { filename, mimeType, data } = content.attachment;
+    return { attachment: { filename, mimeType, data } };
+  }
+  if (content.remoteAttachment) {
+    return {
+      externalAttachment: { filename: content.remoteAttachment.filename ?? '' },
+    };
+  }
+  return null;
+};
+
+const baseOf = (message: DecodedMessage) => ({
+  id: message.id,
+  sentAt: Math.floor(message.sentNs / 1e6),
+});
+
 export const toIncomingMessage = async (
   client: Client,
   message: DecodedMessage,
 ): Promise<IncomingXMTPMessage | null> => {
+  // Свои сообщения (в т.ч. отправленные с другой installation этого же
+  // кошелька) стрим тоже присылает — в живом приёме их пропускаем, они уже
+  // есть в базе. Только syncHistory забирает их намеренно.
   if (message.senderInboxId === client.inboxId) {
     return null;
   }
-  const content = message.nativeContent;
-  const base = { id: message.id, sentAt: Math.floor(message.sentNs / 1e6) };
-
-  let body: Partial<IncomingXMTPMessage>;
-  if (message.contentTypeId === HYBRID_TEXT_TYPE_ID) {
-    const { id, text } = message.content() as unknown as HybridText;
-    body = { senderMessageId: id, text };
-  } else if (typeof content.text === 'string') {
-    body = { text: content.text };
-  } else if (content.attachment) {
-    const { filename, mimeType, data } = content.attachment;
-    body = { attachment: { filename, mimeType, data } };
-  } else if (content.remoteAttachment) {
-    body = {
-      externalAttachment: { filename: content.remoteAttachment.filename ?? '' },
-    };
-  } else {
+  const body = readBody(message);
+  if (!body) {
     return null;
   }
-
   const from = await resolveAddress(message.senderInboxId);
-  return from ? { ...base, ...body, from } : null;
+  return from ? { ...baseOf(message), ...body, from } : null;
 };
 
+// 5 с между попытками переоткрыть стрим: достаточно, чтобы не долбить сеть
+// в цикле при её отсутствии, и достаточно мало, чтобы пользователь не
+// заметил паузы после кратковременного обрыва.
 const RECONNECT_DELAY_MS = 5000;
 // How many recent messages per conversation to look at when catching up.
 const CATCH_UP_LIMIT = 50;
@@ -336,12 +441,18 @@ export const listenForMessages = async (
         if (stopped) {
           return;
         }
+        // SDK сообщает о закрытии, но сам не переподключается. Явно
+        // отменяем старый стрим (иначе нативная сторона держит два) и
+        // открываем заново по таймеру.
         client.conversations.cancelStreamAllMessages();
         scheduleReopen();
       },
     );
   };
 
+  // Порядок важен: сначала стрим, потом догон. Наоборот — сообщение,
+  // пришедшее между догоном и открытием стрима, потерялось бы. Так оно
+  // придёт дважды, а дубль отсечётся по id.
   await open();
 
   try {
@@ -375,6 +486,102 @@ export const listenForMessages = async (
     }
     client.conversations.cancelStreamAllMessages();
   };
+};
+
+// History sync reads each DM newest first, a page at a time, and stops after
+// HISTORY_MAX_PER_DM messages so a huge conversation can't stall the app.
+export const HISTORY_PAGE_SIZE = 100;
+export const HISTORY_MAX_PER_DM = 2000;
+// Everything is collected in memory before it is sorted, and anyone can open
+// a DM with you: cap the total too.
+export const HISTORY_MAX_TOTAL = 10_000;
+
+/**
+ * Pulls the whole 1:1 history of this account from the XMTP network: what
+ * other installations of the same wallet sent and received, which is what a
+ * wallet restored from its seed phrase needs. Calls `onMessage` for every
+ * message (both directions; own ones have `own: true` and `from` = the peer),
+ * oldest first across all conversations, one at a time. A failing handler
+ * skips that message only. Resolves to the number of messages handed over.
+ *
+ * Note: XMTP only gives a new installation the history its other
+ * installations still hold (history sync), or what the network still keeps.
+ */
+export const syncHistory = async (
+  client: Client,
+  onMessage: (message: IncomingXMTPMessage) => void | Promise<void>,
+  maxPerConversation: number = HISTORY_MAX_PER_DM,
+): Promise<number> => {
+  await client.conversations.syncAllConversations();
+  const dms = await client.conversations.listDms();
+  const collected: IncomingXMTPMessage[] = [];
+
+  for (const dm of dms) {
+    if (collected.length >= HISTORY_MAX_TOTAL) {
+      break;
+    }
+    let peer: string | null = null;
+    try {
+      peer = await resolveAddress(await dm.peerInboxId());
+    } catch {
+      peer = null;
+    }
+    if (!peer) {
+      continue;
+    }
+    let beforeNs: number | undefined;
+    let taken = 0;
+    while (taken < maxPerConversation && collected.length < HISTORY_MAX_TOTAL) {
+      const limit = Math.min(
+        HISTORY_PAGE_SIZE,
+        maxPerConversation - taken,
+        HISTORY_MAX_TOTAL - collected.length,
+      );
+      const page = (await dm.messages({
+        limit,
+        beforeNs,
+        direction: 'DESCENDING',
+      })) as DecodedMessage[];
+      for (const message of page) {
+        try {
+          const body = readBody(message);
+          if (body) {
+            collected.push({
+              ...baseOf(message),
+              ...body,
+              from: peer,
+              ...(message.senderInboxId === client.inboxId
+                ? { own: true }
+                : {}),
+            });
+          }
+        } catch {
+          // A message that does not decode: skip it.
+        }
+      }
+      taken += page.length;
+      if (page.length < limit) {
+        break;
+      }
+      beforeNs = page[page.length - 1].sentNs;
+    }
+  }
+
+  // Сортировка по времени ПО ВСЕМ диалогам и выдача по одному: так база и
+  // список чатов заполняются в хронологическом порядке, а «последнее
+  // сообщение» каждого чата оказывается действительно последним.
+  collected.sort((a, b) => a.sentAt - b.sentAt);
+  for (const message of collected) {
+    try {
+      await onMessage(message);
+    } catch (error) {
+      console.warn(
+        'Skipped a message from history:',
+        error instanceof Error ? error.message : 'unknown error',
+      );
+    }
+  }
+  return collected.length;
 };
 
 /**

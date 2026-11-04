@@ -16,6 +16,12 @@ import { startServices } from './src/MessengerService';
 
 const Stack = createNativeStackNavigator<RootStackParamList>();
 
+// Opening a chat slides it in from the right (and back out on "Back").
+export const CHAT_SCREEN_OPTIONS = {
+  animation: 'slide_from_right',
+  animationDuration: 280,
+} as const;
+
 export default function App() {
   // null until the saved flag is read, so the right first screen is chosen
   // without flashing the chat list at a new user.
@@ -61,7 +67,13 @@ export default function App() {
         >
           <Stack.Screen name="Onboarding" component={OnboardingScreen} />
           <Stack.Screen name="ChatList" component={ChatListScreen} />
-          <Stack.Screen name="Chat" component={ChatScreen} />
+          <Stack.Screen
+            name="Chat"
+            component={ChatScreen}
+            // Native transition (UI thread), the same on both platforms;
+            // Android's default would otherwise be a fade.
+            options={CHAT_SCREEN_OPTIONS}
+          />
           <Stack.Screen name="AddContact" component={AddContactScreen} />
           <Stack.Screen name="Profile" component={ProfileScreen} />
         </Stack.Navigator>

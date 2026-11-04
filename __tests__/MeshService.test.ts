@@ -1,5 +1,5 @@
 import { Wallet, getBytes, toUtf8Bytes } from 'ethers';
-import { radio } from '../__mocks__/fakeRadio';
+import { radio, setBluetoothState } from '../__mocks__/fakeRadio';
 import type { IncomingMeshMessage } from '../src/services/MeshService';
 
 type MeshModule = typeof import('../src/services/MeshService');
@@ -160,14 +160,15 @@ it('drops frames that were tampered with in flight', async () => {
   expect(bob.inbox).toHaveLength(0);
 });
 
-it('fails when the recipient is not nearby', async () => {
+it('queues the message when the recipient is not nearby', async () => {
   jest.useFakeTimers({ doNotFake: ['setImmediate', 'nextTick'] });
   try {
     const outcome = alice.mesh
       .sendMessage(malloryWallet.address, message())
       .catch((error: Error) => error);
     await jest.advanceTimersByTimeAsync(16_000);
-    expect(await outcome).toEqual(new Error('Recipient is not nearby'));
+    // Kept in relay_queue (see MeshRelay.test.ts) instead of failing.
+    expect(await outcome).toBe('queued');
   } finally {
     jest.useRealTimers();
   }
@@ -233,3 +234,46 @@ describe('starting and stopping', () => {
     await phone.mesh.stop();
   });
 });
+
+describe('Bluetooth switched off and on (audit)', () => {
+  it('becomes visible again by itself when Bluetooth comes back', async () => {
+    const bobDevice = radio.devices.get('bob-phone')!;
+    expect(bobDevice.advertising).toBe(true);
+
+    await act(() => setBluetoothState('PoweredOff'));
+    expect(bobDevice.advertising).toBe(false);
+
+    await act(() => setBluetoothState('PoweredOn'));
+    expect(bobDevice.advertising).toBe(true);
+
+    // And it works: Alice can reach Bob again.
+    await alice.mesh.sendMessage(bobWallet.address, message());
+    await flush();
+    expect(bob.inbox).toHaveLength(1);
+  });
+
+  it('stays off after stop(), even when Bluetooth comes back', async () => {
+    await bob.mesh.stop();
+
+    await act(() => setBluetoothState('PoweredOff'));
+    await act(() => setBluetoothState('PoweredOn'));
+
+    expect(radio.devices.get('bob-phone')!.advertising).toBe(false);
+  });
+
+  it('a send while Bluetooth is off fails cleanly (no queue, retried over XMTP)', async () => {
+    await act(() => setBluetoothState('PoweredOff'));
+
+    await expect(
+      alice.mesh.sendMessage(bobWallet.address, message()),
+    ).rejects.toThrow('Bluetooth is off');
+  });
+});
+
+// Lets the asynchronous restart after a state change finish.
+async function act(change: () => void) {
+  change();
+  for (let i = 0; i < 10; i++) {
+    await new Promise(resolve => setImmediate(resolve));
+  }
+}

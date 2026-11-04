@@ -1,5 +1,6 @@
 import React from 'react';
-import { Pressable, StyleSheet, Text, View } from 'react-native';
+import { StyleSheet, Text, View } from 'react-native';
+import PressableScale from '../PressableScale';
 import { togglePlayback, usePlayer } from '../../services/VoicePlayer';
 import {
   formatDuration,
@@ -52,7 +53,7 @@ export default function VoiceMessage({
 
   return (
     <View style={styles.row} testID="voice-message">
-      <Pressable
+      <PressableScale
         onPress={() => {
           togglePlayback(uri).catch(() => console.warn('Could not play audio'));
         }}
@@ -64,7 +65,7 @@ export default function VoiceMessage({
         testID="voice-toggle"
       >
         {playing ? <PauseIcon color={color} /> : <PlayIcon color={color} />}
-      </Pressable>
+      </PressableScale>
       <View style={styles.body}>
         <View
           style={[styles.track, { backgroundColor: trackColor }]}

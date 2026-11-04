@@ -11,7 +11,10 @@ const keychainMock = Keychain as typeof Keychain & { __resetStore: () => void };
 
 const ADDRESS_FORMAT = /^0x[0-9a-fA-F]{40}$/;
 
-beforeEach(() => {
+beforeEach(async () => {
+  // A new "launch": the module keeps the loaded wallet in memory (see
+  // WalletService), and deleteWallet() is what forgets it.
+  await deleteWallet();
   keychainMock.__resetStore();
   jest.clearAllMocks();
 });
@@ -140,4 +143,25 @@ it('never writes the private key to the console', async () => {
   expect(logged).not.toContain(wallet.privateKey.slice(2));
   expect(logged).not.toContain((await getSeedPhrase())!.split(' ')[0] + ' ');
   spies.forEach(spy => spy.mockRestore());
+});
+
+describe('in-memory cache (audit)', () => {
+  it('derives the key from the phrase once, not on every call', async () => {
+    const first = await loadWallet();
+    (Keychain.getGenericPassword as jest.Mock).mockClear();
+
+    const again = await loadWallet();
+
+    expect(again).toBe(first);
+    expect(Keychain.getGenericPassword).not.toHaveBeenCalled();
+  });
+
+  it('forgets the cached wallet on deleteWallet (sign-out)', async () => {
+    const first = await loadWallet();
+    await deleteWallet();
+
+    const next = await loadWallet();
+
+    expect(next.address).not.toBe(first.address);
+  });
 });

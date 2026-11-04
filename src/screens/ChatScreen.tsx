@@ -8,19 +8,19 @@ import React, {
 import {
   Alert,
   AppState,
-  FlatList,
   Keyboard,
   KeyboardAvoidingView,
   Platform,
   StyleSheet,
   Text,
   TextInput,
-  TouchableOpacity,
   View,
   type NativeScrollEvent,
   type NativeSyntheticEvent,
 } from 'react-native';
 import { SafeAreaView } from 'react-native-safe-area-context';
+import { FlashList, type FlashListRef } from '@shopify/flash-list';
+import { BlurView } from '@react-native-community/blur';
 import EmojiPicker, { type EmojiType } from 'rn-emoji-keyboard';
 import type { NativeStackScreenProps } from '@react-navigation/native-stack';
 import { useChatStore, type Message } from '../store/useChatStore';
@@ -45,7 +45,9 @@ import {
 } from '../services/VoiceService';
 import { buildChatItems, type ChatItem } from '../components/chat/chatItems';
 import { useTheme, useThemedStyles } from '../theme/useTheme';
+import { hapticLight } from '../services/Haptics';
 import type { Palette } from '../theme/colors';
+import PressableScale from '../components/PressableScale';
 
 // Colors for the emoji picker's sheet, from the app palette.
 const buildEmojiTheme = (c: Palette) => ({
@@ -75,15 +77,19 @@ type ChatScreenProps = NativeStackScreenProps<RootStackParamList, 'Chat'>;
 const NEAR_BOTTOM_PX = 120;
 // Comfortable touch targets: 44pt (iOS HIG) / 48dp (Material).
 const TOUCH_TARGET = Platform.OS === 'ios' ? 44 : 48;
+// The message field is taller than a button: it is the main thing here.
+const INPUT_HEIGHT = 52;
 // Shared, so a chat without messages doesn't hand the selector a new array on
 // every store update.
 const NO_MESSAGES: Message[] = [];
 
 const keyExtractor = (item: ChatItem) => item.key;
+// Date chips and bubbles are recycled separately (different layouts).
+const getItemType = (item: ChatItem) => item.type;
 
 export default function ChatScreen({ navigation, route }: ChatScreenProps) {
   const styles = useThemedStyles(createStyles);
-  const { colors } = useTheme();
+  const { colors, isDark } = useTheme();
   const emojiTheme = useMemo(() => buildEmojiTheme(colors), [colors]);
   const chatId = route.params.chatId;
   const setCurrentChat = useChatStore(state => state.setCurrentChat);
@@ -100,12 +106,31 @@ export default function ChatScreen({ navigation, route }: ChatScreenProps) {
   const hiddenRead = useChatStore(state => state.hiddenRead);
   const setHiddenRead = useChatStore(state => state.setHiddenRead);
   const deleteMessage = useChatStore(state => state.deleteMessage);
-  const [draft, setDraft] = useState('');
+  const [draft, setDraftState] = useState('');
+  // The draft as of right now. `draft` is the value of the last render, so two
+  // taps on Send within one frame would both read the same text and send it
+  // twice; this ref is cleared synchronously by the first tap.
+  const draftRef = useRef('');
+  const setDraft = useCallback(
+    (next: string | ((current: string) => string)) => {
+      setDraftState(current => {
+        const value = typeof next === 'function' ? next(current) : next;
+        draftRef.current = value;
+        return value;
+      });
+    },
+    [],
+  );
+  // A file is being picked or sent: a second tap must not open a second picker.
+  const attaching = useRef(false);
   const [emojiOpen, setEmojiOpen] = useState(false);
   const [recording, setRecording] = useState(false);
   const [recordMs, setRecordMs] = useState(0);
   const [keyboardVisible, setKeyboardVisible] = useState(false);
-  const listRef = useRef<FlatList<ChatItem>>(null);
+  const listRef = useRef<FlashListRef<ChatItem>>(null);
+  // The glass header floats over the list; the list keeps this much room so
+  // the oldest message can still scroll out from under it.
+  const [headerHeight, setHeaderHeight] = useState(0);
   const nearBottom = useRef(true);
   const mounted = useRef(true);
   // A recording is starting (permission prompt): ignore further taps.
@@ -182,11 +207,13 @@ export default function ChatScreen({ navigation, route }: ChatScreenProps) {
   };
 
   const sendMessage = () => {
-    const text = draft.trim();
+    const text = draftRef.current.trim();
     if (!text || !chatId) {
       return;
     }
+    draftRef.current = '';
     setDraft('');
+    hapticLight();
     // Your own message always scrolls into view.
     nearBottom.current = true;
     MessengerService.sendMessage(chatId, text).catch(() => {
@@ -198,12 +225,17 @@ export default function ChatScreen({ navigation, route }: ChatScreenProps) {
 
   const attach = useCallback(
     async (choice: AttachChoice) => {
+      if (attaching.current) {
+        return;
+      }
+      attaching.current = true;
       try {
         const picked = await pickMedia(choice);
         if (!picked) {
           return;
         }
         nearBottom.current = true;
+        hapticLight();
         await MessengerService.sendMediaMessage(chatId, picked);
       } catch (error) {
         // Only MediaSendError text is written for the user: show nothing else.
@@ -212,6 +244,8 @@ export default function ChatScreen({ navigation, route }: ChatScreenProps) {
             ? error.message
             : 'Не удалось отправить файл';
         Alert.alert('Файл не отправлен', message);
+      } finally {
+        attaching.current = false;
       }
     },
     [chatId],
@@ -228,6 +262,7 @@ export default function ChatScreen({ navigation, route }: ChatScreenProps) {
         return;
       }
       nearBottom.current = true;
+      hapticLight();
       await MessengerService.sendMediaMessage(chatId, voice);
     } catch (error) {
       Alert.alert(
@@ -304,6 +339,7 @@ export default function ChatScreen({ navigation, route }: ChatScreenProps) {
 
   const confirmDelete = useCallback(
     (messageId: string) => {
+      hapticLight();
       showMessageMenu(() => {
         deleteMessage(chatId, messageId).catch(() => {
           console.warn('Failed to delete message');
@@ -335,67 +371,25 @@ export default function ChatScreen({ navigation, route }: ChatScreenProps) {
   const canSend = draft.trim().length > 0;
 
   return (
-    <SafeAreaView style={styles.container} edges={['top', 'left', 'right']}>
-      <View style={styles.header}>
-        <TouchableOpacity
-          style={styles.backButton}
-          onPress={() => navigation.goBack()}
-          hitSlop={{ top: 8, bottom: 8, left: 8, right: 8 }}
-          accessibilityRole="button"
-          accessibilityLabel="Back to chats"
-        >
-          <Text style={styles.backButtonText}>‹ Back</Text>
-        </TouchableOpacity>
-        <View style={styles.headerInfo}>
-          <Text style={styles.headerTitle} numberOfLines={1}>
-            {chat?.name ?? 'Chat'}
-          </Text>
-          <Text
-            style={[
-              styles.peerAddress,
-              !chat?.peerAddress && styles.peerAddressMissing,
-            ]}
-            numberOfLines={1}
-            ellipsizeMode="middle"
-            selectable
-            testID="peer-address"
-          >
-            {chat?.peerAddress ?? 'No XMTP address · local only'}
-          </Text>
-        </View>
-        <TouchableOpacity
-          style={[styles.headerButton, hiddenRead && styles.headerButtonActive]}
-          onPress={() => setHiddenRead(!hiddenRead)}
-          hitSlop={{ top: 8, bottom: 8, left: 8, right: 8 }}
-          accessibilityRole="switch"
-          accessibilityState={{ checked: hiddenRead }}
-          accessibilityLabel="Hidden mode"
-          testID="hidden-mode-button"
-        >
-          <EyeIcon
-            color={hiddenRead ? colors.onPrimary : colors.primary}
-            crossed={hiddenRead}
-          />
-        </TouchableOpacity>
-      </View>
+    <SafeAreaView style={styles.container} edges={['left', 'right']}>
       <KeyboardAvoidingView
         style={styles.messages}
         // Android runs edge-to-edge (gradle.properties), so the window is not
         // resized for the keyboard there either: pad on both platforms.
         behavior="padding"
       >
-        <FlatList
+        <FlashList
           ref={listRef}
           inverted
           data={items}
           keyExtractor={keyExtractor}
+          getItemType={getItemType}
           renderItem={renderItem}
-          // Bubble heights vary (markdown, images, voice), so getItemLayout
-          // can't be exact; window the list instead.
-          initialNumToRender={15}
-          maxToRenderPerBatch={10}
-          windowSize={9}
-          removeClippedSubviews={Platform.OS === 'android'}
+          // FlashList recycles bubble views and measures them itself (their
+          // heights vary: markdown, images, voice).
+          // Inverted: the footer sits above the oldest message, under the
+          // floating header.
+          ListFooterComponent={<View style={{ height: headerHeight }} />}
           contentContainerStyle={styles.list}
           style={styles.flatList}
           onScroll={onScroll}
@@ -421,7 +415,7 @@ export default function ChatScreen({ navigation, route }: ChatScreenProps) {
           }
           style={styles.inputRow}
         >
-          <TouchableOpacity
+          <PressableScale
             style={styles.emojiButton}
             onPress={() => {
               Keyboard.dismiss();
@@ -432,8 +426,8 @@ export default function ChatScreen({ navigation, route }: ChatScreenProps) {
             testID="emoji-button"
           >
             <Text style={styles.emojiButtonText}>🙂</Text>
-          </TouchableOpacity>
-          <TouchableOpacity
+          </PressableScale>
+          <PressableScale
             style={[styles.emojiButton, recording && styles.recordingButton]}
             onPress={toggleRecording}
             accessibilityRole="button"
@@ -448,8 +442,8 @@ export default function ChatScreen({ navigation, route }: ChatScreenProps) {
             >
               {recording ? `● ${formatDuration(recordMs)}` : '🎤'}
             </Text>
-          </TouchableOpacity>
-          <TouchableOpacity
+          </PressableScale>
+          <PressableScale
             style={styles.emojiButton}
             onPress={() => showAttachMenu(attach)}
             accessibilityRole="button"
@@ -457,7 +451,7 @@ export default function ChatScreen({ navigation, route }: ChatScreenProps) {
             testID="attach-button"
           >
             <Text style={styles.emojiButtonText}>📎</Text>
-          </TouchableOpacity>
+          </PressableScale>
           <TextInput
             style={styles.input}
             value={draft}
@@ -468,7 +462,7 @@ export default function ChatScreen({ navigation, route }: ChatScreenProps) {
             accessibilityLabel="Message"
             testID="message-input"
           />
-          <TouchableOpacity
+          <PressableScale
             style={[styles.sendButton, !canSend && styles.sendButtonDisabled]}
             onPress={sendMessage}
             disabled={!canSend}
@@ -477,9 +471,69 @@ export default function ChatScreen({ navigation, route }: ChatScreenProps) {
             testID="send-button"
           >
             <Text style={styles.sendButtonText}>Send</Text>
-          </TouchableOpacity>
+          </PressableScale>
         </SafeAreaView>
       </KeyboardAvoidingView>
+      <SafeAreaView
+        edges={['top', 'left', 'right']}
+        style={styles.headerGlass}
+        onLayout={event => setHeaderHeight(event.nativeEvent.layout.height)}
+        testID="chat-header"
+      >
+        {/* Frosted glass: what scrolls under the header shows through. */}
+        <BlurView
+          style={StyleSheet.absoluteFill}
+          blurType={isDark ? 'dark' : 'light'}
+          blurAmount={20}
+          reducedTransparencyFallbackColor={colors.background}
+          testID="chat-header-blur"
+        />
+        <View style={styles.header}>
+          <PressableScale
+            style={styles.backButton}
+            onPress={() => navigation.goBack()}
+            hitSlop={{ top: 8, bottom: 8, left: 8, right: 8 }}
+            accessibilityRole="button"
+            accessibilityLabel="Back to chats"
+          >
+            <Text style={styles.backButtonText}>‹ Back</Text>
+          </PressableScale>
+          <View style={styles.headerInfo}>
+            <Text style={styles.headerTitle} numberOfLines={1}>
+              {chat?.name ?? 'Chat'}
+            </Text>
+            <Text
+              style={[
+                styles.peerAddress,
+                !chat?.peerAddress && styles.peerAddressMissing,
+              ]}
+              numberOfLines={1}
+              ellipsizeMode="middle"
+              selectable
+              testID="peer-address"
+            >
+              {chat?.peerAddress ?? 'No XMTP address · local only'}
+            </Text>
+          </View>
+          <PressableScale
+            style={[
+              styles.headerButton,
+              hiddenRead && styles.headerButtonActive,
+            ]}
+            onPress={() => setHiddenRead(!hiddenRead)}
+            hitSlop={{ top: 8, bottom: 8, left: 8, right: 8 }}
+            accessibilityRole="switch"
+            accessibilityState={{ checked: hiddenRead }}
+            accessibilityLabel="Hidden mode"
+            testID="hidden-mode-button"
+          >
+            <EyeIcon
+              color={hiddenRead ? colors.onPrimary : colors.primary}
+              crossed={hiddenRead}
+            />
+          </PressableScale>
+        </View>
+      </SafeAreaView>
       <EmojiPicker
         open={emojiOpen}
         onClose={() => setEmojiOpen(false)}
@@ -497,15 +551,24 @@ const createStyles = (c: Palette) =>
       flex: 1,
       backgroundColor: c.background,
     },
+    // Floats over the top of the list; the blur and the tint sit behind
+    // the header row.
+    headerGlass: {
+      position: 'absolute',
+      top: 0,
+      left: 0,
+      right: 0,
+      backgroundColor: c.glass,
+      borderBottomWidth: StyleSheet.hairlineWidth,
+      borderBottomColor: c.border,
+      overflow: 'hidden',
+    },
     header: {
       flexDirection: 'row',
       alignItems: 'center',
-      backgroundColor: c.background,
       paddingHorizontal: 16,
-      paddingTop: 16,
+      paddingTop: 12,
       paddingBottom: 8,
-      borderBottomWidth: 1,
-      borderBottomColor: c.border,
     },
     backButton: {
       paddingVertical: 10,
@@ -582,25 +645,30 @@ const createStyles = (c: Palette) =>
       flexDirection: 'row',
       alignItems: 'flex-end',
       paddingHorizontal: 12,
-      paddingVertical: 8,
-      borderTopWidth: 1,
-      borderTopColor: c.border,
+      paddingTop: 10,
+      paddingBottom: 10,
       backgroundColor: c.background,
     },
+    // A large, rounded field that floats slightly above the composer strip.
     input: {
       flex: 1,
-      minHeight: TOUCH_TARGET,
-      maxHeight: 120,
-      borderWidth: 1,
+      minHeight: INPUT_HEIGHT,
+      maxHeight: 140,
+      borderWidth: StyleSheet.hairlineWidth,
       borderColor: c.border,
-      backgroundColor: c.surfaceMuted,
-      borderRadius: TOUCH_TARGET / 2,
-      paddingHorizontal: 16,
+      backgroundColor: c.surface,
+      borderRadius: INPUT_HEIGHT / 2,
+      paddingHorizontal: 18,
       // Centers a single line in the pill; multiline grows from here.
-      paddingTop: Platform.OS === 'ios' ? 12 : 10,
-      paddingBottom: Platform.OS === 'ios' ? 12 : 10,
-      fontSize: 16,
+      paddingTop: Platform.OS === 'ios' ? 15 : 12,
+      paddingBottom: Platform.OS === 'ios' ? 15 : 12,
+      fontSize: 17,
       color: c.text,
+      shadowColor: c.shadow,
+      shadowOffset: { width: 0, height: 2 },
+      shadowOpacity: c.isDark ? 0.4 : 0.1,
+      shadowRadius: 6,
+      elevation: 3,
     },
     sendButton: {
       height: TOUCH_TARGET,

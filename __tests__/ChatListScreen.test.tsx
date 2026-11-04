@@ -214,3 +214,28 @@ it('opens the profile from the header', () => {
     tree.root.findAllByProps({ testID: 'profile-icon' }).length,
   ).toBeGreaterThan(0);
 });
+
+describe('list and rows', () => {
+  const { FlashList } = require('@shopify/flash-list');
+
+  it('renders the chats in a FlashList', () => {
+    useChatStore.setState({
+      chats: [chat('a', 'Alice'), chat('b', 'Bob')],
+    });
+    const tree = render();
+
+    const list = tree.root.findByType(FlashList);
+    expect(list.props.data.map((item: Chat) => item.id)).toEqual(['a', 'b']);
+    expect(rowIds(tree)).toEqual(expect.arrayContaining(['a', 'b']));
+  });
+
+  it('presses a row more gently than a button', () => {
+    useChatStore.setState({ chats: [chat('a', 'Alice')] });
+    const tree = render();
+
+    const row = tree.root
+      .findAll(node => node.props.testID === 'chat-row-a')
+      .find(node => node.props.pressedScale !== undefined)!;
+    expect(row.props.pressedScale).toBeGreaterThan(0.95);
+  });
+});

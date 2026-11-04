@@ -1,9 +1,20 @@
 module.exports = {
   preset: '@react-native/jest-preset',
-  testPathIgnorePatterns: ['/node_modules/', '/everything-claude-code/', '/yay/'],
-  modulePathIgnorePatterns: ['<rootDir>/everything-claude-code/', '<rootDir>/yay/'],
+  // FlashList measures its parent natively; this gives it a fixed size.
+  setupFiles: ['<rootDir>/node_modules/@shopify/flash-list/jestSetup.js'],
+  // Reanimated 4 / worklets: resolve their web (non-native) code under Jest.
+  resolver: '<rootDir>/node_modules/react-native-reanimated/jest/resolver.js',
+  testPathIgnorePatterns: [
+    '/node_modules/',
+    '/everything-claude-code/',
+    '/yay/',
+  ],
+  modulePathIgnorePatterns: [
+    '<rootDir>/everything-claude-code/',
+    '<rootDir>/yay/',
+  ],
   transformIgnorePatterns: [
-    'node_modules/(?!(@react-native|@react-navigation|@op-engineering|react-native|react-native-.+)/)',
+    'node_modules/(?!(@react-native|@react-navigation|@op-engineering|@shopify/flash-list|react-native|react-native-.+)/)',
   ],
   moduleNameMapper: {
     '^@op-engineering/op-sqlite$': '<rootDir>/__mocks__/op-sqlite.ts',
@@ -23,6 +34,13 @@ module.exports = {
     '^@react-native-async-storage/async-storage$':
       '<rootDir>/__mocks__/async-storage.ts',
     '^expo-clipboard$': '<rootDir>/__mocks__/expo-clipboard.ts',
+    '^@notifee/react-native$': '<rootDir>/__mocks__/notifee.ts',
+    '^react-native-reanimated$':
+      '<rootDir>/node_modules/react-native-reanimated/mock.js',
+    '^react-native-haptic-feedback$':
+      '<rootDir>/__mocks__/react-native-haptic-feedback.ts',
+    '^@react-native-community/blur$':
+      '<rootDir>/__mocks__/react-native-community-blur.tsx',
     '^rn-emoji-keyboard$': '<rootDir>/__mocks__/rn-emoji-keyboard.tsx',
     '/ble/peripheralEvents$': '<rootDir>/__mocks__/peripheralEvents.ts',
     '^@react-native-community/netinfo$':

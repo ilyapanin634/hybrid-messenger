@@ -6,6 +6,7 @@ import {
   Signature,
   concat,
   getBytes,
+  hashMessage,
   hexlify,
   randomBytes,
   toUtf8Bytes,
@@ -14,6 +15,29 @@ import {
   type BaseWallet,
 } from 'ethers';
 
+// ─── Почему именно такая криптография в mesh ─────────────────────────────
+//
+// • secp256k1 (ECDH) — та же кривая, что у Ethereum-кошелька. Не нужна
+//   вторая криптобиблиотека, а подпись сеансового ключа кошельком
+//   проверяется штатным verifyMessage (EIP-191).
+// • Эфемерный сеансовый ключ, подписанный кошельком, вместо шифрования
+//   прямо ключом кошелька: ключ кошелька вечный, и его компрометация
+//   раскрыла бы весь когда-либо перехваченный эфир. Сеансовый живёт только в
+//   памяти до перезапуска (forward secrecy). Подпись кошельком нужна против
+//   подмены: без неё любой рядом подсунул бы свой ключ (MITM).
+// • HKDF-SHA256 поверх ECDH: «сырой» общий секрет ECDH — не равномерно
+//   случайный ключ; HKDF превращает его в нормальный 256-битный ключ.
+//   Соль = хэш ОТСОРТИРОВАННЫХ публичных ключей: обе стороны получают одну
+//   и ту же соль независимо от того, кто отправитель.
+// • AES-256-GCM: шифрование с аутентификацией. Любой изменённый байт
+//   ломает тег — расшифровка падает, а не выдаёт мусор. Заголовок (кто кому)
+//   идёт как AAD: его видно, но подменить нельзя. Nonce 12 байт случайный —
+//   при эфемерном ключе на сеанс шанс повтора ничтожен.
+// • @noble/ciphers и @noble/hashes — аудированные библиотеки на чистом JS,
+//   работают в Hermes без нативного кода.
+// • openFrame бросает ОДНУ общую ошибку на любой сбой: по разным ошибкам
+//   атакующий мог бы понять, какая проверка не прошла.
+//
 // End-to-end encryption for the Bluetooth mesh. Nothing readable goes over the
 // air: only public keys, signatures and AES-GCM ciphertext.
 //
@@ -112,6 +136,21 @@ const readHello = (bytes: Uint8Array): PeerHello => {
   // Recovers the wallet that signed this session key.
   const address = verifyMessage(helloMessage(publicKey), hexlify(signature));
   return { address, publicKey };
+};
+
+/**
+ * The compressed public key of the wallet that signed a hello (33 bytes).
+ * Store-and-forward relaying encrypts for this key, so a message can wait for
+ * a peer whose current session key is unknown. Throws on an invalid hello.
+ */
+export const recoverWalletPublicKey = (bytes: Uint8Array): Uint8Array => {
+  const { publicKey } = parseHello(bytes);
+  const signature = bytes.slice(1 + PUBLIC_KEY_LENGTH);
+  const uncompressed = SigningKey.recoverPublicKey(
+    hashMessage(helloMessage(publicKey)),
+    hexlify(signature),
+  );
+  return getBytes(SigningKey.computePublicKey(uncompressed, true));
 };
 
 /** Validates a peer's hello and returns the wallet address that owns it. */

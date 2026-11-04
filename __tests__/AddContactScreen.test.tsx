@@ -156,3 +156,32 @@ describe('AddContactScreen', () => {
     expect(byId('add-button').props.disabled).toBe(false);
   });
 });
+
+describe('double taps (audit)', () => {
+  it('creates the contact once when "Add" is tapped twice quickly', async () => {
+    let finish!: () => void;
+    createChatSpy.mockReturnValue(
+      new Promise<void>(resolve => {
+        finish = resolve;
+      }),
+    );
+    const { byId, type } = renderScreen();
+    type('address-input', LOWER);
+
+    // Both taps land before the first save finishes (and before a re-render).
+    await act(async () => {
+      const add = byId('add-button').props.onPress;
+      const first = add();
+      const second = add();
+      finish();
+      await Promise.all([first, second]);
+    });
+
+    expect(createChatSpy).toHaveBeenCalledTimes(1);
+    expect(
+      useChatStore
+        .getState()
+        .chats.filter(chat => chat.peerAddress === CHECKSUMMED),
+    ).toHaveLength(1);
+  });
+});
