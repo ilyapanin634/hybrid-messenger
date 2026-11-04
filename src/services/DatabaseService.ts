@@ -452,6 +452,82 @@ export const DatabaseService = {
     });
   },
 
+  /**
+   * Автоудаление: стирает все сообщения старше `cutoff` (мс) во всех чатах,
+   * включая Saved Messages. Возвращает число удалённых сообщений и пути их
+   * вложений — файлы удаляет вызывающий (RetentionService): файловая система
+   * не участвует в транзакции SQLite.
+   */
+  deleteMessagesOlderThan: async (
+    cutoff: number,
+  ): Promise<{ deleted: number; mediaUrls: string[] }> => {
+    if (!Number.isFinite(cutoff) || cutoff <= 0) {
+      throw new Error('cutoff must be a positive timestamp');
+    }
+    const database = getDatabase();
+    let deleted = 0;
+    let mediaUrls: string[] = [];
+
+    // Одна транзакция: либо удалено всё старое вместе с превью чатов и
+    // записями очереди ретрансляции, либо (при сбое посередине) ничего.
+    // Иначе список чатов мог бы показывать превью уже удалённого сообщения.
+    //
+    // Запрос «timestamp < ?» идёт полным проходом по messages: индекс
+    // (chatId, timestamp) начинается с chatId и тут не помогает. Отдельный
+    // индекс по timestamp замедлял бы каждую запись сообщения ради одного
+    // прохода при старте, поэтому его нет.
+    await database.transaction(async tx => {
+      const chats = await tx.execute(
+        'SELECT DISTINCT chatId FROM messages WHERE timestamp < ?;',
+        [cutoff],
+      );
+      if (chats.rows.length === 0) {
+        return;
+      }
+      const media = await tx.execute(
+        'SELECT mediaUrl FROM messages WHERE timestamp < ? AND mediaUrl IS NOT NULL;',
+        [cutoff],
+      );
+      mediaUrls = media.rows.map(row => String(row.mediaUrl));
+
+      // Свои сообщения, которые ещё ждут курьера по Bluetooth (`own-<id>`),
+      // тоже уходят: иначе удалённый текст доставили бы позже.
+      await tx.execute(
+        "DELETE FROM relay_queue WHERE id IN (SELECT 'own-' || id FROM messages WHERE timestamp < ?);",
+        [cutoff],
+      );
+      const result = await tx.execute(
+        'DELETE FROM messages WHERE timestamp < ?;',
+        [cutoff],
+      );
+      deleted = Number(result.rowsAffected ?? 0);
+
+      // Превью каждого затронутого чата — его новое последнее сообщение
+      // (или пусто, если в чате ничего не осталось).
+      for (const row of chats.rows) {
+        const chatId = String(row.chatId);
+        const latest = await tx.execute(
+          'SELECT text, mediaKind, mediaName FROM messages WHERE chatId = ? ORDER BY timestamp DESC, rowid DESC LIMIT 1;',
+          [chatId],
+        );
+        const last = latest.rows[0];
+        await tx.execute('UPDATE chats SET lastMessage = ? WHERE id = ?;', [
+          last
+            ? previewText({
+                text: String(last.text ?? ''),
+                mediaKind: last.mediaKind
+                  ? (String(last.mediaKind) as MediaKind)
+                  : undefined,
+                mediaName: last.mediaName ? String(last.mediaName) : undefined,
+              })
+            : '',
+          chatId,
+        ]);
+      }
+    });
+    return { deleted, mediaUrls };
+  },
+
   setChatArchived: async (chatId: string, archived: boolean): Promise<void> => {
     const database = getDatabase();
     await database.execute('UPDATE chats SET isArchived = ? WHERE id = ?;', [

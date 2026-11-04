@@ -1,5 +1,5 @@
 import React, { useCallback, useMemo, useState } from 'react';
-import { StyleSheet, Text, View } from 'react-native';
+import { StyleSheet, Text, TextInput, View } from 'react-native';
 import { FlashList } from '@shopify/flash-list';
 import { SafeAreaView } from 'react-native-safe-area-context';
 import { useNavigation } from '@react-navigation/native';
@@ -11,7 +11,9 @@ import {
   BookmarkIcon,
   GroupIcon,
   ProfileIcon,
+  SearchIcon,
 } from '../components/chat/HeaderIcons';
+import { filterChats } from '../components/chat/chatSearch';
 import { groupSize, membersLabel } from '../components/chat/groupLabels';
 import { showChatMenu } from '../components/chat/messageMenu';
 import SwipeableRow from '../components/chat/SwipeableRow';
@@ -117,8 +119,9 @@ export default function ChatListScreen() {
     () => allChats.filter(chat => chat.isArchived).length,
     [allChats],
   );
-  // «Избранное» всегда закреплено сверху и никогда не архивируется.
-  const chats = useMemo(
+  const [query, setQuery] = useState('');
+  // Saved Messages всегда закреплено сверху и никогда не архивируется.
+  const tabChats = useMemo(
     () =>
       showArchive
         ? allChats.filter(chat => chat.isArchived)
@@ -130,6 +133,9 @@ export default function ChatListScreen() {
           ],
     [allChats, showArchive],
   );
+  // Поиск фильтрует открытую вкладку и не меняет порядок, так что найденное
+  // Saved Messages остаётся сверху.
+  const chats = useMemo(() => filterChats(tabChats, query), [tabChats, query]);
 
   const toggleArchive = useCallback(
     (chat: Chat) => {
@@ -189,6 +195,35 @@ export default function ChatListScreen() {
           </PressableScale>
         </View>
       </View>
+      <View style={styles.searchBar} testID="chat-search">
+        <SearchIcon color={colors.textSecondary} />
+        <TextInput
+          style={styles.searchInput}
+          value={query}
+          onChangeText={setQuery}
+          placeholder="Поиск"
+          placeholderTextColor={colors.textSecondary}
+          autoCorrect={false}
+          autoCapitalize="none"
+          clearButtonMode="while-editing"
+          returnKeyType="search"
+          accessibilityLabel="Поиск по чатам"
+          testID="chat-search-input"
+        />
+        {query ? (
+          // На Android нет встроенного «крестика» в поле, поэтому свой.
+          <PressableScale
+            style={styles.searchClear}
+            onPress={() => setQuery('')}
+            hitSlop={{ top: 8, bottom: 8, left: 8, right: 8 }}
+            accessibilityRole="button"
+            accessibilityLabel="Очистить поиск"
+            testID="chat-search-clear"
+          >
+            <Text style={styles.searchClearText}>✕</Text>
+          </PressableScale>
+        ) : null}
+      </View>
       <View style={styles.tabs}>
         <PressableScale
           style={[styles.tab, !showArchive && styles.tabActive]}
@@ -216,7 +251,11 @@ export default function ChatListScreen() {
       <FlashList
         data={chats}
         ListEmptyComponent={
-          showArchive ? (
+          query.trim() ? (
+            <Text style={styles.empty} testID="search-empty">
+              Ничего не найдено
+            </Text>
+          ) : showArchive ? (
             <Text style={styles.empty} testID="archive-empty">
               В архиве пусто
             </Text>
@@ -273,6 +312,34 @@ const createStyles = (c: Palette) =>
       fontSize: 24,
       fontWeight: '600',
       lineHeight: 26,
+    },
+    searchBar: {
+      flexDirection: 'row',
+      alignItems: 'center',
+      marginHorizontal: 16,
+      marginTop: 10,
+      paddingHorizontal: 12,
+      height: 40,
+      borderRadius: 12,
+      backgroundColor: c.surfaceMuted,
+    },
+    searchInput: {
+      flex: 1,
+      marginLeft: 8,
+      paddingVertical: 0,
+      fontSize: 16,
+      color: c.text,
+    },
+    searchClear: {
+      width: 24,
+      height: 24,
+      borderRadius: 12,
+      alignItems: 'center',
+      justifyContent: 'center',
+    },
+    searchClearText: {
+      fontSize: 14,
+      color: c.textSecondary,
     },
     tabs: {
       flexDirection: 'row',

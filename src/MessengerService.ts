@@ -31,6 +31,8 @@ import {
   markHistorySynced,
 } from './services/HistorySyncState';
 import { SAVED_CHAT_ID } from './store/savedMessages';
+import { retentionCutoff } from './services/RetentionService';
+import { removeExportFile } from './services/ExportService';
 
 // ─── MessengerService: оркестратор. Как устроено и почему так ─────────────
 //
@@ -554,6 +556,12 @@ export const receiveXMTPMessage = async (
     return;
   }
 
+  // Автоудаление: сообщение старше срока хранения не сохраняем. Иначе догон
+  // XMTP и синхронизация истории возвращали бы то, что уже удалено.
+  if (incoming.sentAt < retentionCutoff()) {
+    return;
+  }
+
   // Сообщение с id от отправителя хранится под этим id, чтобы узнать копию,
   // пришедшую (или которая придёт) по Bluetooth. Наши собственные сохраняют
   // id, выданный этим приложением, — под ним они и лежат локально.
@@ -662,7 +670,8 @@ let xmtpStreamEpoch = 0;
 // сюда не годятся: свои — с нашим временем, а mesh — с временем получения,
 // и по ним догон пропустил бы реально пропущенное в XMTP.
 const newestXMTPTimestamp = (): number => {
-  let newest = 0;
+  // Не раньше границы автоудаления: удалённое при догоне не запрашиваем.
+  let newest = retentionCutoff();
   for (const list of Object.values(useChatStore.getState().messages)) {
     for (const message of list) {
       if (
@@ -910,6 +919,9 @@ const applyConnectivity = () => {
  * переднем плане.
  */
 export const startServices = (): void => {
+  // Незашифрованная копия истории от прошлого экспорта не должна жить
+  // в кэше дольше одного запуска (см. ExportService).
+  removeExportFile().catch(() => {});
   inForeground = AppState.currentState !== 'background';
   if (inForeground) {
     startMesh().catch(() => console.warn('Mesh networking is unavailable'));

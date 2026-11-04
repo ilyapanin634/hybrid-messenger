@@ -43,6 +43,8 @@ module.exports = {
       '<rootDir>/__mocks__/react-native-community-blur.tsx',
     '^react-native-geolocation-service$':
       '<rootDir>/__mocks__/react-native-geolocation-service.ts',
+    '^react-native-fs$': '<rootDir>/__mocks__/react-native-fs.ts',
+    '^react-native-share$': '<rootDir>/__mocks__/react-native-share.ts',
     '^rn-emoji-keyboard$': '<rootDir>/__mocks__/rn-emoji-keyboard.tsx',
     '/ble/peripheralEvents$': '<rootDir>/__mocks__/peripheralEvents.ts',
     '^@react-native-community/netinfo$':

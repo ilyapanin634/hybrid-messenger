@@ -8,6 +8,7 @@ import ChatScreen from './src/screens/ChatScreen';
 import AddContactScreen from './src/screens/AddContactScreen';
 import CreateGroupScreen from './src/screens/CreateGroupScreen';
 import ProfileScreen from './src/screens/ProfileScreen';
+import SettingsScreen from './src/screens/SettingsScreen';
 import OnboardingScreen from './src/screens/OnboardingScreen';
 import { isOnboardingDone } from './src/services/OnboardingService';
 import { buildNavigationTheme } from './src/theme/navigationTheme';
@@ -78,6 +79,7 @@ export default function App() {
           <Stack.Screen name="AddContact" component={AddContactScreen} />
           <Stack.Screen name="CreateGroup" component={CreateGroupScreen} />
           <Stack.Screen name="Profile" component={ProfileScreen} />
+          <Stack.Screen name="Settings" component={SettingsScreen} />
         </Stack.Navigator>
       </NavigationContainer>
     </SafeAreaProvider>

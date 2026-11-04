@@ -183,6 +183,17 @@ export default function ProfileScreen({ navigation }: ProfileScreenProps) {
 
         <PressableScale
           style={styles.buttonOutline}
+          onPress={() => navigation.navigate('Settings')}
+          accessibilityRole="button"
+          testID="open-settings"
+        >
+          <Text style={styles.buttonOutlineText}>
+            Настройки: приватность и экспорт
+          </Text>
+        </PressableScale>
+
+        <PressableScale
+          style={styles.buttonOutline}
           onPress={() => setSeedOpen(true)}
           accessibilityRole="button"
           testID="show-seed"

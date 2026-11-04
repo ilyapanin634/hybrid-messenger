@@ -180,3 +180,35 @@ const pin = StyleSheet.create({
   },
   dot: { width: 8, height: 8, borderRadius: 4 },
 });
+
+/** Лупа: кольцо и ручка под 45°. */
+export function SearchIcon({ color }: { color: string }) {
+  return (
+    <View style={search.box} testID="search-icon">
+      <View style={[search.ring, { borderColor: color }]} />
+      <View style={[search.handle, { backgroundColor: color }]} />
+    </View>
+  );
+}
+
+const search = StyleSheet.create({
+  box: { width: 18, height: 18 },
+  ring: {
+    position: 'absolute',
+    top: 0,
+    left: 0,
+    width: 13,
+    height: 13,
+    borderRadius: 6.5,
+    borderWidth: 2,
+  },
+  handle: {
+    position: 'absolute',
+    top: 13,
+    left: 10.5,
+    width: 7,
+    height: 2,
+    borderRadius: 1,
+    transform: [{ rotate: '45deg' }],
+  },
+});

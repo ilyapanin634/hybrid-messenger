@@ -23,6 +23,7 @@ import { deleteMedia } from '../services/MediaService';
 import { stopPlayback, usePlayer } from '../services/VoicePlayer';
 import { previewText } from './messagePreview';
 import { withReaction, type Reactions } from './reactions';
+import { runRetentionCleanup } from '../services/RetentionService';
 
 // pending — сохранено локально, транспорту ещё не передано.
 // sent — доставлено в сеть XMTP.
@@ -453,6 +454,14 @@ export const useChatStore = create<ChatState>()((set, get) => ({
   },
   hydrate: async () => {
     await DatabaseService.init();
+    // Автоудаление — до загрузки в память: удалённые сообщения не должны
+    // мелькнуть на экране. Ошибка очистки не мешает открыть приложение:
+    // сообщения просто удалятся при следующем запуске.
+    try {
+      await runRetentionCleanup();
+    } catch (error) {
+      console.warn('Retention cleanup failed:', reasonOf(error));
+    }
 
     const chats = await DatabaseService.getAllChats();
     // Только последняя страница каждого чата; старое подгружается по запросу.
