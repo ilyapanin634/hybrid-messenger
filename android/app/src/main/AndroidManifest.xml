@@ -24,10 +24,9 @@
     <uses-permission android:name="android.permission.BLUETOOTH_CONNECT" />
     <uses-permission android:name="android.permission.BLUETOOTH_ADVERTISE" />
 
-    <!-- Android 11 and older: legacy Bluetooth permissions, and location, which
-         the system requires for BLE scanning there. Capped at API 30 so newer
-         Android never asks for location. tools:replace overrides the uncapped
-         entries that react-native-ble-plx and the peripheral library declare. -->
+    <!-- Android 11 and older: legacy Bluetooth permissions. Capped at API 30.
+         tools:replace overrides the uncapped entries that react-native-ble-plx
+         and the peripheral library declare. -->
     <uses-permission
         android:name="android.permission.BLUETOOTH"
         android:maxSdkVersion="30"
@@ -36,14 +35,16 @@
         android:name="android.permission.BLUETOOTH_ADMIN"
         android:maxSdkVersion="30"
         tools:replace="android:maxSdkVersion" />
+    <!-- Location: "send my location" in a chat (LocationService, asked for at
+         runtime only when the user picks «Геолокация»). Android 6-11 also need
+         it for BLE scanning. Android 12+ wants COARSE requested alongside FINE.
+         tools:node="replace" drops any maxSdkVersion a library sets. -->
     <uses-permission
         android:name="android.permission.ACCESS_FINE_LOCATION"
-        android:maxSdkVersion="30"
-        tools:replace="android:maxSdkVersion" />
+        tools:node="replace" />
     <uses-permission
         android:name="android.permission.ACCESS_COARSE_LOCATION"
-        android:maxSdkVersion="30"
-        tools:replace="android:maxSdkVersion" />
+        tools:node="replace" />
 
     <!-- rxandroidble (used by react-native-ble-plx) asks for location on every
          Android version via uses-permission-sdk-23. The capped entries above

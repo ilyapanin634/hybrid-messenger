@@ -120,7 +120,7 @@ describe('uploadEncryptedFile', () => {
     expect(ref.cid).toBe(CID);
     expect(isValidFileKey(ref.key)).toBe(true);
 
-    // What was written for upload is ciphertext that opens with the key.
+    // Для загрузки записан шифртекст, который открывается этим ключом.
     const [tempUri, uploaded] = fs.writeAsStringAsync.mock.calls[0];
     expect(tempUri.startsWith('file:///data/cache/')).toBe(true);
     const bytes = new Uint8Array(Buffer.from(uploaded, 'base64'));
@@ -129,14 +129,14 @@ describe('uploadEncryptedFile', () => {
       Buffer.from(decryptBytes(bytes, getBytes(`0x${ref.key}`))).toString(),
     ).toBe(SECRET);
 
-    // The key never goes to the node.
+    // Ключ никогда не уходит на ноду.
     const [url, init] = fetchMock.mock.calls[0];
     expect(url).toBe(`${IPFS_API_URL}/add?cid-version=1&pin=true`);
     expect(url).not.toContain(ref.key);
     expect(JSON.stringify(init.headers)).not.toContain(ref.key);
     expect(init.method).toBe('POST');
 
-    // The temporary ciphertext file is removed.
+    // Временный файл с шифртекстом удалён.
     expect(fs.deleteAsync).toHaveBeenCalledWith(tempUri, { idempotent: true });
   });
 

@@ -1,9 +1,9 @@
 import { trigger } from 'react-native-haptic-feedback';
 
-// A light tap felt in the hand: sending a message, long-pressing a bubble.
-// Follows the system setting (no vibration if the user turned haptics off)
-// and falls back to a short vibration on phones without a haptic engine.
-// Never throws: feedback must not break the action it accompanies.
+// Лёгкий отклик в руку: отправка сообщения, долгое нажатие на пузырь.
+// Учитывает системную настройку (если тактильный отклик выключен — без
+// вибрации), а на телефонах без haptic-движка заменяется короткой вибрацией.
+// Никогда не бросает: отклик не должен ломать действие, к которому он идёт.
 export const hapticLight = (): void => {
   try {
     trigger('impactLight', {
@@ -11,6 +11,6 @@ export const hapticLight = (): void => {
       ignoreAndroidSystemSettings: false,
     });
   } catch {
-    // No haptics on this device.
+    // На этом устройстве нет тактильного отклика.
   }
 };

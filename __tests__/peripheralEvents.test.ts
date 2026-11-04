@@ -1,4 +1,4 @@
-// Tests the real wrapper (the '.ts' suffix bypasses the moduleNameMapper mock).
+// Тестируем настоящую обёртку (суффикс '.ts' обходит мок из moduleNameMapper).
 type Listener = (event: Record<string, unknown>) => void;
 
 const load = () => {

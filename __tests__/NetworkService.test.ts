@@ -5,13 +5,13 @@ import {
   subscribeToOnline,
 } from '../src/services/NetworkService';
 
-// The service configures NetInfo when it loads.
+// Сервис настраивает NetInfo при загрузке модуля.
 const reachabilityCheck = (NetInfo.configure as jest.Mock).mock.calls[0]?.[0];
 
 describe('isOnlineState', () => {
   it.each([
     [true, true, true],
-    [true, null, true], // iOS with reachability checks off
+    [true, null, true], // iOS с выключенными проверками reachability
     [true, false, false],
     [false, false, false],
     [false, null, false],

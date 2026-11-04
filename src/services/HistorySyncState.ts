@@ -1,12 +1,12 @@
 import AsyncStorage from '@react-native-async-storage/async-storage';
 
-// Which wallet's XMTP history has already been pulled into this device's
-// database (see MessengerService.syncHistoryIfNeeded). Only the address is
-// stored, which is public. Cleared on sign-out, so a wallet restored later
-// gets its history again.
+// Адрес кошелька, чья история XMTP уже загружена в базу этого устройства
+// (см. MessengerService.syncHistoryIfNeeded). Храним только адрес, он
+// публичный. При выходе из аккаунта ключ стирается, чтобы восстановленный
+// позже кошелёк снова получил свою историю.
 const HISTORY_SYNCED_KEY = 'history:synced';
 
-/** True if `address`'s history was synced here. A read error counts as no. */
+/** Синхронизирована ли тут история `address`. Ошибка чтения — «нет». */
 export const isHistorySynced = async (address: string): Promise<boolean> => {
   try {
     return (
@@ -17,7 +17,7 @@ export const isHistorySynced = async (address: string): Promise<boolean> => {
   }
 };
 
-/** Never throws: a lost flag only means one more (deduplicated) sync. */
+/** Не бросает: без флага будет лишь ещё одна синхронизация (дубли отсеются). */
 export const markHistorySynced = async (address: string): Promise<void> => {
   try {
     await AsyncStorage.setItem(HISTORY_SYNCED_KEY, address.toLowerCase());

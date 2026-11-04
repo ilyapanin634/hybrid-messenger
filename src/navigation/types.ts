@@ -3,5 +3,6 @@ export type RootStackParamList = {
   ChatList: undefined;
   Chat: { chatId: string };
   AddContact: undefined;
+  CreateGroup: undefined;
   Profile: undefined;
 };

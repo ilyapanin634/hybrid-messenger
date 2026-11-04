@@ -1,11 +1,10 @@
 import AsyncStorage from '@react-native-async-storage/async-storage';
 
-// Whether the welcome screen has been shown. This is the only thing kept in
-// AsyncStorage: it is not a secret. Keys and the seed phrase stay in the
-// keychain (see WalletService).
+// Показан ли уже экран приветствия. Флаг не секретный, поэтому лежит в
+// AsyncStorage; ключи и seed-фраза остаются в keychain (см. WalletService).
 const ONBOARDING_KEY = 'onboarding:done';
 
-/** True once the user has pressed "Начать работу". A read error counts as not done. */
+/** true, после того как пользователь нажал «Начать работу». Ошибка чтения считается как «не показан». */
 export const isOnboardingDone = async (): Promise<boolean> => {
   try {
     return (await AsyncStorage.getItem(ONBOARDING_KEY)) === '1';
@@ -14,7 +13,7 @@ export const isOnboardingDone = async (): Promise<boolean> => {
   }
 };
 
-/** Remembers that the welcome screen was shown. Never throws: it only saves a flag. */
+/** Никогда не бросает: это всего лишь флаг. */
 export const markOnboardingDone = async (): Promise<void> => {
   try {
     await AsyncStorage.setItem(ONBOARDING_KEY, '1');
@@ -23,7 +22,7 @@ export const markOnboardingDone = async (): Promise<void> => {
   }
 };
 
-/** Shows the welcome screen again next time (sign-out creates a new identity). */
+/** При выходе создаётся новая личность, поэтому приветствие покажется снова. */
 export const resetOnboarding = async (): Promise<void> => {
   try {
     await AsyncStorage.removeItem(ONBOARDING_KEY);

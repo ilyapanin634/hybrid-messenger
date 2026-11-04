@@ -1,5 +1,5 @@
-// Stand-in for the Nitro audio module, which Jest cannot load. Tests grab the
-// listeners it was given from the jest.fn() calls and invoke them by hand.
+// Замена Nitro-модуля записи звука: Jest не умеет его загружать. Тесты достают
+// переданные ему слушатели из вызовов jest.fn() и дёргают их вручную.
 export enum AudioSourceAndroidType {
   MIC = 1,
 }

@@ -51,10 +51,10 @@ export default function MessageText({ text, isMine }: MessageTextProps) {
     }),
     [color, inset],
   );
-  // Rendered inline (not as a View) so spoilers can nest inside paragraphs.
+  // Рисуется inline (не как View), чтобы спойлеры могли стоять внутри абзацев.
   const rules = useMemo(
     () => ({
-      // A render rule, not a component.
+      // Это render-правило, а не компонент.
       // eslint-disable-next-line react/no-unstable-nested-components
       spoiler: (node: { key: string; content: string }) => (
         <Spoiler key={node.key} text={node.content} isMine={isMine} />
@@ -72,7 +72,7 @@ export default function MessageText({ text, isMine }: MessageTextProps) {
 
 const createStyles = (c: Palette) =>
   StyleSheet.create({
-    // Same color as the background: unreadable (and unselectable) until tapped.
+    // Цвет совпадает с фоном: нечитаемо (и не выделяется), пока не тапнут.
     hidden: {
       backgroundColor: c.spoiler,
       color: c.spoiler,

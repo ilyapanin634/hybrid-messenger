@@ -1,9 +1,9 @@
 import { MarkdownIt } from 'react-native-markdown-display';
 
-// markdown-it's own `text` rule swallows "|" as ordinary text, so an inline
-// rule never gets a chance to start at "||". Splitting finished text tokens
-// in a core rule avoids that. A spoiler therefore lives inside one run of
-// plain text: formatting nested in it (||**a**||) is not parsed.
+// Встроенное правило `text` в markdown-it проглатывает "|" как обычный текст,
+// и inline-правило никогда не получит шанса начаться на "||". Поэтому
+// готовые текстовые токены режем в core-правиле. Спойлер в итоге живёт внутри
+// одного куска простого текста: вложенное форматирование (||**a**||) не разбирается.
 const SPOILER = /\|\|(.+?)\|\|/g;
 
 type Token = {
@@ -53,8 +53,8 @@ const splitSpoilers = (
 
 export const createMarkdownParser = () => {
   const parser = MarkdownIt({ typographer: true });
-  // Remote images would make the app fetch URLs it was sent: the app talks
-  // only to XMTP.
+  // Удалённые картинки заставили бы приложение ходить по присланным URL, а оно
+  // общается только с XMTP.
   parser.disable(['image']);
   parser.core.ruler.push(
     'spoiler',

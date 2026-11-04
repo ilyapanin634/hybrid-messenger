@@ -9,7 +9,7 @@ import {
 } from '../src/components/chat/chatItems';
 import type { Message } from '../src/store/useChatStore';
 
-// Local-time dates, so the tests pass in any time zone.
+// Даты в локальном времени, чтобы тесты проходили в любом часовом поясе.
 const at = (y: number, m: number, d: number, h = 12, min = 0) =>
   new Date(y, m - 1, d, h, min).getTime();
 

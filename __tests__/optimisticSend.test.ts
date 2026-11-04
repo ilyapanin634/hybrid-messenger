@@ -1,5 +1,5 @@
-// Optimistic UI: a sent message is on screen before SQLite and the network
-// answer; it becomes `sent` only after the network accepted it.
+// Оптимистичный UI: отправленное сообщение появляется на экране раньше, чем
+// ответят SQLite и сеть; `sent` оно становится только после того, как сеть его приняла.
 import NetInfo from '@react-native-community/netinfo';
 import {
   storeReady,
@@ -104,7 +104,7 @@ describe('MessengerService.sendMessage', () => {
 
     const result = sendMessage('chat-a', 'Привет');
 
-    // On screen at once, still pending, nothing sent yet.
+    // Сразу на экране, ещё pending, в сеть ничего не ушло.
     expect(messagesIn('chat-a')).toHaveLength(1);
     expect(messagesIn('chat-a')[0]).toMatchObject({
       text: 'Привет',
@@ -114,13 +114,13 @@ describe('MessengerService.sendMessage', () => {
     expect(useChatStore.getState().chats[0].lastMessage).toBe('Привет');
     expect(XMTPService.sendMessage).not.toHaveBeenCalled();
 
-    // Saved: now it goes to the network, and stays pending meanwhile.
+    // Сохранено: теперь уходит в сеть и пока остаётся pending.
     saved.resolve();
     await flush();
     expect(XMTPService.sendMessage).toHaveBeenCalledTimes(1);
     expect(messagesIn('chat-a')[0].status).toBe('pending');
 
-    // Only the network's success makes it `sent`.
+    // В `sent` его переводит только успешный ответ сети.
     network.resolve('xmtp-id');
     expect(await result).toBe('sent');
     expect(messagesIn('chat-a')[0].status).toBe('sent');
@@ -146,7 +146,7 @@ describe('MessengerService.sendMessage', () => {
 
     await expect(result).rejects.toThrow('disk full');
     expect(messagesIn('chat-a')).toHaveLength(0);
-    // The chat preview goes back to what it was.
+    // Превью чата возвращается к прежнему.
     expect(useChatStore.getState().chats[0].lastMessage).toBe('earlier');
     expect(XMTPService.sendMessage).not.toHaveBeenCalled();
   });
@@ -203,7 +203,7 @@ describe('store: optimistic addMessage', () => {
       .addMessage('chat-a', message('new'), { optimistic: true });
     await useChatStore.getState().loadOlderMessages('chat-a');
 
-    // 3 in memory, but only 2 of them are in SQLite.
+    // В памяти 3, но в SQLite из них только 2.
     expect(page).toHaveBeenCalledWith('chat-a', 50, 2);
     saved.resolve();
     await adding;

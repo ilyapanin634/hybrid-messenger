@@ -11,6 +11,7 @@ import {
   Client,
   PublicIdentity,
   encryptAttachment,
+  type ConversationId,
   type DecodedMessage,
   type Signer,
   type XMTPEnvironment,
@@ -30,6 +31,12 @@ import {
   HybridTextCodec,
   type HybridText,
 } from './HybridTextCodec';
+import {
+  HYBRID_REACTION_TYPE,
+  HYBRID_REACTION_TYPE_ID,
+  HybridReactionCodec,
+  type HybridReaction,
+} from './HybridReactionCodec';
 
 // ─── XMTP: онлайн-транспорт. Как устроено и почему так ────────────────────
 //
@@ -46,9 +53,11 @@ import {
 //    (DB_KEY_SERVICE) обязан быть постоянным: новый ключ = новая база =
 //    новая installation.
 //
-// 2. Сообщения отправляются только в 1:1 DM (findOrCreateDmWithIdentity) и
-//    только после canMessage: адрес, никогда не заходивший в XMTP, не
-//    получит сообщение, и лучше узнать это сразу (статус failed → mesh/повтор).
+// 2. Сообщения отправляются в 1:1 DM (findOrCreateDmWithIdentity) только
+//    после canMessage: адрес, никогда не заходивший в XMTP, не получит
+//    сообщение, и лучше узнать это сразу (статус failed → mesh/повтор).
+//    Группы — встроенные MLS-группы XMTP (newGroupWithIdentities): ключи
+//    группы, состав и название хранит сама сеть, своего сервера нет.
 //
 // 3. Свой тип контента HybridText ({id, text}) вместо обычного текста: XMTP
 //    даёт сообщению СВОЙ id, а получателю нужно узнать копию сообщения, уже
@@ -70,18 +79,16 @@ import {
 //    а не из содержимого сообщения: содержимое пишет отправитель, и он мог бы
 //    назваться кем угодно.
 
-// `dev` is XMTP's free test network. Debug builds use it; release builds
-// (where __DEV__ is false) talk to the real `production` network, so a shipped
-// app can never end up on the test network by accident.
+// `dev` — бесплатная тестовая сеть XMTP. Её берут отладочные сборки, а
+// релизные (где __DEV__ = false) ходят в настоящую `production`, так что
+// выпущенное приложение не окажется в тестовой сети по ошибке.
 export const XMTP_ENV: XMTPEnvironment = __DEV__ ? 'dev' : 'production';
 
 // Ключ шифрования локальной базы XMTP (SQLCipher внутри SDK). Генерируется
 // один раз и живёт в keychain рядом с кошельком: потеряв его, мы теряем и
-// базу (историю, ключи групп), и получаем новую installation (см. п.1 выше).
-// XMTP encrypts its local database with this key. It must stay the same across
-// launches: a new key makes the old database unreadable and registers a new
-// installation, and XMTP limits installations per inbox. Like the wallet key,
-// it is kept only in secure storage and never logged.
+// базу (историю, ключи групп), и получаем новую installation (см. п.1 выше),
+// а их число на inbox ограничено. Как и ключ кошелька, хранится только в
+// keychain и никогда не логируется.
 const DB_KEY_SERVICE = 'com.hybridmessenger.xmtp-db-key';
 const DB_KEY_LENGTH = 32;
 
@@ -118,7 +125,7 @@ const loadDbEncryptionKey = async (): Promise<Uint8Array> => {
 
 const createSigner = (wallet: BaseWallet): Signer => ({
   getIdentifier: async () => new PublicIdentity(wallet.address, 'ETHEREUM'),
-  // A plain externally owned account: no chain ID or block number needed.
+  // Обычный EOA-аккаунт: ни chain ID, ни номер блока не нужны.
   signerType: () => 'EOA',
   getChainId: () => undefined,
   getBlockNumber: () => undefined,
@@ -128,8 +135,9 @@ const createSigner = (wallet: BaseWallet): Signer => ({
 });
 
 /**
- * Loads the device wallet and connects it to XMTP. Returns the same session on
- * every call, so the app never registers more than one installation at a time.
+ * Загружает кошелёк устройства и подключает его к XMTP. Каждый вызов
+ * возвращает одну и ту же сессию, чтобы приложение не регистрировало больше
+ * одной installation.
  */
 export const initializeXMTP = (): Promise<XMTPSession> => {
   // Кэшируем именно промис, а не готовый клиент: два одновременных вызова
@@ -141,7 +149,11 @@ export const initializeXMTP = (): Promise<XMTPSession> => {
       const client = await Client.create(createSigner(wallet), {
         env: XMTP_ENV,
         dbEncryptionKey,
-        codecs: [new HybridTextCodec(), new IPFSFileCodec()],
+        codecs: [
+          new HybridTextCodec(),
+          new IPFSFileCodec(),
+          new HybridReactionCodec(),
+        ],
       });
       return { client, address: wallet.address };
     })();
@@ -168,11 +180,58 @@ const findDm = async (client: Client, recipientAddress: string) => {
   return client.conversations.findOrCreateDmWithIdentity(recipient);
 };
 
+// id групп в XMTP — hex. Проверяем перед передачей в SDK: id берётся из
+// SQLite, а там лежит то, что когда-то сказала сеть.
+const GROUP_ID_FORMAT = /^[0-9a-zA-Z_-]{1,128}$/;
+
+const findGroupConversation = async (client: Client, groupId: string) => {
+  if (!GROUP_ID_FORMAT.test(groupId)) {
+    throw new Error('Invalid group id');
+  }
+  // В SDK id — номинальный тип, а у нас он приходит из сети строкой.
+  const id = groupId as unknown as ConversationId;
+  let group = await client.conversations.findGroup(id);
+  if (!group) {
+    // В локальной базе XMTP её ещё нет (только что добавили на другом
+    // устройстве).
+    await client.conversations.sync();
+    group = await client.conversations.findGroup(id);
+  }
+  if (!group) {
+    throw new Error('Group not found');
+  }
+  return group;
+};
+
+/** Куда идёт сообщение: личный чат с адресом или XMTP-группа. */
+export type XMTPTarget =
+  | { kind: 'dm'; address: string }
+  | { kind: 'group'; groupId: string };
+
+const openConversation = (client: Client, target: XMTPTarget) =>
+  target.kind === 'dm'
+    ? findDm(client, target.address)
+    : findGroupConversation(client, target.groupId);
+
+type Sendable = Awaited<ReturnType<typeof openConversation>>;
+
+const sendText = (
+  conversation: Sendable,
+  body: string,
+  messageId?: string,
+): Promise<string> => {
+  if (messageId) {
+    const content: HybridText = { id: messageId, text: body };
+    return conversation.send(content, { contentType: HYBRID_TEXT_TYPE });
+  }
+  return conversation.send(body);
+};
+
 /**
- * Sends `text` to `recipientAddress` in a 1:1 conversation, creating the
- * conversation on first contact. Returns the XMTP message ID.
- * With `messageId` (the app's own id for the message) the text goes out as a
- * HybridText, so the receiver can tell it is a copy of one it already has.
+ * Отправляет `text` на `recipientAddress` в личный диалог, при первом
+ * контакте создаёт его. Возвращает id сообщения в XMTP.
+ * С `messageId` (наш собственный id сообщения) текст уходит как HybridText,
+ * чтобы получатель понял, что это копия уже имеющегося у него сообщения.
  */
 export const sendMessage = async (
   client: Client,
@@ -188,15 +247,43 @@ export const sendMessage = async (
     throw new Error('Cannot send an empty message');
   }
 
-  const dm = await findDm(client, recipientAddress);
-  if (messageId) {
-    const content: HybridText = { id: messageId, text: body };
-    return dm.send(content, { contentType: HYBRID_TEXT_TYPE });
-  }
-  return dm.send(body);
+  return sendText(await findDm(client, recipientAddress), body, messageId);
 };
 
-// An XMTP message is limited to about 1 MB; base64 adds a third on top.
+/**
+ * Отправляет `text` в XMTP-группу (как HybridText, если передан `messageId`).
+ */
+export const sendGroupMessage = async (
+  client: Client,
+  groupId: string,
+  text: string,
+  messageId?: string,
+): Promise<string> => {
+  const body = text.trim();
+  if (!body) {
+    throw new Error('Cannot send an empty message');
+  }
+  return sendText(
+    await findGroupConversation(client, groupId),
+    body,
+    messageId,
+  );
+};
+
+/**
+ * Отправляет реакцию (HybridReaction) в чат, где лежит сообщение. Реакции
+ * маленькие и пуша не стоят; собственного id у них нет.
+ */
+export const sendReaction = async (
+  client: Client,
+  target: XMTPTarget,
+  reaction: HybridReaction,
+): Promise<string> => {
+  const conversation = await openConversation(client, target);
+  return conversation.send(reaction, { contentType: HYBRID_REACTION_TYPE });
+};
+
+// XMTP-сообщение ограничено примерно 1 МБ, а base64 добавляет ещё треть.
 export const MAX_INLINE_ATTACHMENT_BYTES = 700 * 1024;
 
 export type OutgoingMedia = {
@@ -207,19 +294,18 @@ export type OutgoingMedia = {
 };
 
 /**
- * Uploads an encrypted file to some host and resolves to its https:// URL.
- * XMTP remote attachments need one, but the app has no host configured: it
- * would be a network request to something other than XMTP.
+ * Загружает зашифрованный файл на какой-то хост и возвращает его https://-URL.
+ * Он нужен для remote attachment в XMTP, но хоста в приложении нет: это был
+ * бы сетевой запрос не к XMTP.
  */
 export type AttachmentUploader = (encryptedFileUri: string) => Promise<string>;
 
 /**
- * Sends a file in a 1:1 conversation. Files up to MAX_INLINE_ATTACHMENT_BYTES
- * travel inside the XMTP message itself (the `attachment` content type).
- * Larger ones (up to IPFSService.MAX_IPFS_FILE_BYTES) are encrypted locally
- * and uploaded to IPFS; only the CID and the key go through XMTP
- * (IPFSFileCodec). With an `upload` function they go as an XMTP
- * `remoteAttachment` to that host instead.
+ * Отправляет файл в личный диалог. Файлы до MAX_INLINE_ATTACHMENT_BYTES едут
+ * внутри самого XMTP-сообщения (тип контента `attachment`). Крупнее (до
+ * IPFSService.MAX_IPFS_FILE_BYTES) шифруются на телефоне и загружаются в IPFS,
+ * а через XMTP идут только CID и ключ (IPFSFileCodec). Если передана функция
+ * `upload`, они уходят как XMTP `remoteAttachment` на её хост.
  */
 export const sendMediaMessage = async (
   client: Client,
@@ -230,13 +316,33 @@ export const sendMediaMessage = async (
   if (!isAddress(recipientAddress)) {
     throw new Error('Recipient is not a valid Ethereum address');
   }
+  return sendMediaTo(
+    client,
+    { kind: 'dm', address: recipientAddress },
+    media,
+    upload,
+  );
+};
+
+/** Отправляет файл в XMTP-группу по тем же правилам, что и sendMediaMessage. */
+export const sendGroupMediaMessage = (
+  client: Client,
+  groupId: string,
+  media: OutgoingMedia,
+): Promise<string> => sendMediaTo(client, { kind: 'group', groupId }, media);
+
+const sendMediaTo = async (
+  client: Client,
+  target: XMTPTarget,
+  media: OutgoingMedia,
+  upload?: AttachmentUploader,
+): Promise<string> => {
   const inline = media.size <= MAX_INLINE_ATTACHMENT_BYTES;
   if (!inline && !upload && media.size > IPFSService.MAX_IPFS_FILE_BYTES) {
     throw new Error('Attachment is too large to send');
   }
 
-  // Checked before any upload: nothing leaves the phone for an unreachable peer.
-  const dm = await findDm(client, recipientAddress);
+  const dm = await openConversation(client, target);
 
   if (inline) {
     const data = await readBase64(media.uri);
@@ -246,8 +352,9 @@ export const sendMediaMessage = async (
   }
 
   if (!upload) {
-    // Загрузка в IPFS — ПОСЛЕ findDm: если получатель недоступен в XMTP,
-    // файл вообще не покидает телефон (ни байта на чужой узел).
+    // Загрузка в IPFS — ПОСЛЕ openConversation (для DM это findDm с
+    // canMessage): если получатель недоступен в XMTP, файл вообще не покидает
+    // телефон (ни байта на чужой узел).
     const { cid, key } = await IPFSService.uploadEncryptedFile(
       media.uri,
       media.size,
@@ -276,33 +383,175 @@ export const sendMediaMessage = async (
   });
 };
 
+// ---------------------------------------------------------------------------
+// Группы
+
+// Группы: почему так.
+//   • Создаём через newGroupWithIdentities — встроенные MLS-группы XMTP. Ключи
+//     группы и её состав живут в сети, любой участник видит то же самое, а
+//     сообщения шифруются для всех участников сразу.
+//   • Права 'admin_only': добавлять/удалять людей и переименовывать может
+//     только создатель. С 'all_members' любой участник мог бы привести в
+//     группу кого угодно — у нас нет интерфейса, чтобы это заметить.
+//   • Перед созданием — canMessage для каждого: адреса, которых нет в XMTP,
+//     не добавить, и лучше сказать об этом сразу, а не создать полупустую
+//     группу.
+//   • Название группы приходит из сети и пишется любым её админом — чистим его
+//     (cleanGroupName) так же, как всё входящее.
+
+// XMTP допускает до 250 участников; интерфейсу с галочками на телефоне нужно
+// гораздо меньше.
+export const MAX_GROUP_MEMBERS = 50;
+export const MAX_GROUP_NAME = 64;
+// Сколько участников храним из чужой группы (её размер решает создатель).
+const MAX_STORED_MEMBERS = 250;
+
+// Управляющие bidi-символы (RLO, изоляторы, метки): с ними название может
+// отображаться иначе, например задом наперёд, и выдавать себя за другую группу.
+const BIDI_CONTROLS = /[\u200e\u200f\u202a-\u202e\u2066-\u2069]/g;
+
+/**
+ * Убирает управляющие и bidi-символы, схлопывает пробелы, режет до
+ * MAX_GROUP_NAME.
+ */
+export const cleanGroupName = (name: unknown): string =>
+  typeof name === 'string'
+    ? name
+        .replace(BIDI_CONTROLS, '')
+        // eslint-disable-next-line no-control-regex
+        .replace(/[\u0000-\u001f\u007f-\u009f]/g, ' ')
+        .replace(/\s+/g, ' ')
+        .trim()
+        .slice(0, MAX_GROUP_NAME)
+    : '';
+
+/** Кого-то из выбранных людей нет в XMTP: группа не создана. */
+export class GroupMembersUnreachableError extends Error {
+  addresses: string[];
+  constructor(addresses: string[]) {
+    super('Some members are not registered on XMTP');
+    this.name = 'GroupMembersUnreachableError';
+    this.addresses = addresses;
+  }
+}
+
+export type GroupInfo = {
+  groupId: string;
+  name: string;
+  // Адреса ДРУГИХ участников с контрольной суммой (этого кошелька нет).
+  members: string[];
+};
+
+/**
+ * Создаёт XMTP-группу с `participantAddresses` (этот кошелёк XMTP добавляет
+ * сам) и названием `groupName`. Каждый участник должен быть доступен в XMTP,
+ * иначе ничего не создаётся, а GroupMembersUnreachableError перечисляет, кто
+ * недоступен.
+ */
+export const createGroupConversation = async (
+  client: Client,
+  participantAddresses: string[],
+  groupName: string,
+): Promise<GroupInfo> => {
+  const name = cleanGroupName(groupName);
+  if (!name) {
+    throw new Error('Group name is empty');
+  }
+  const own = client.publicIdentity?.identifier?.toLowerCase();
+  const unique = new Map<string, string>();
+  for (const address of participantAddresses) {
+    if (!isAddress(address)) {
+      throw new Error('Participant is not a valid Ethereum address');
+    }
+    const lower = address.toLowerCase();
+    if (lower !== own) {
+      unique.set(lower, getAddress(address));
+    }
+  }
+  if (unique.size === 0) {
+    throw new Error('A group needs at least one other participant');
+  }
+  if (unique.size > MAX_GROUP_MEMBERS) {
+    throw new Error('Too many participants');
+  }
+
+  const identities = [...unique.values()].map(
+    address => new PublicIdentity(address, 'ETHEREUM'),
+  );
+  const reachable = await client.canMessage(identities);
+  const unreachable = identities
+    .filter(identity => !reachable[identity.identifier])
+    .map(identity => unique.get(identity.identifier.toLowerCase())!);
+  if (unreachable.length > 0) {
+    throw new GroupMembersUnreachableError(unreachable);
+  }
+
+  const group = await client.conversations.newGroupWithIdentities(identities, {
+    name,
+    permissionLevel: 'admin_only',
+  });
+  return { groupId: group.id, name, members: [...unique.values()] };
+};
+
+/**
+ * Название и остальные участники группы из локальной базы XMTP (если группы
+ * там ещё нет, она подтягивается из сети).
+ */
+export const getGroupInfo = async (
+  client: Client,
+  groupId: string,
+): Promise<GroupInfo> => {
+  const group = await findGroupConversation(client, groupId);
+  const name = cleanGroupName(await group.name());
+  const members: string[] = [];
+  for (const member of await group.members()) {
+    if (member.inboxId === client.inboxId) {
+      continue;
+    }
+    const identity = member.identities.find(
+      candidate => candidate.kind === 'ETHEREUM',
+    );
+    if (identity && isAddress(identity.identifier)) {
+      members.push(getAddress(identity.identifier));
+    }
+    if (members.length >= MAX_STORED_MEMBERS) {
+      break;
+    }
+  }
+  return { groupId: group.id, name, members };
+};
+
 export type IncomingXMTPMessage = {
-  // XMTP's own message id.
+  // id сообщения в самом XMTP.
   id: string;
-  // The id the sender's app gave this message (HybridText), when it has one.
+  // id группы, если сообщение отправлено в XMTP-группу.
+  groupId?: string;
+  // Реакция на прежнее сообщение (текста нет, пузыря не будет).
+  reaction?: HybridReaction;
+  // Изменилось название или состав группы (в том числе нас в неё добавили).
+  groupUpdate?: boolean;
+  // id, который дало сообщению приложение отправителя (HybridText), если есть.
   senderMessageId?: string;
-  // The sender's Ethereum address, resolved through XMTP.
+  // Ethereum-адрес отправителя, полученный через XMTP.
   from: string;
-  // When the sender sent it, in ms.
+  // Когда отправитель его отправил, в мс.
   sentAt: number;
   text?: string;
-  // A file that arrived inside the message (base64 data).
+  // Файл, пришедший внутри сообщения (данные в base64).
   attachment?: { filename: string; mimeType: string; data: string };
-  // A file that sits on somebody's server. It is NOT downloaded: that would be
-  // a request to something other than XMTP.
+  // Файл на чьём-то сервере. Его НЕ скачиваем: это был бы запрос не к XMTP.
   externalAttachment?: { filename: string };
-  // An encrypted file on IPFS (CID + key), downloaded by the receiver.
+  // Зашифрованный файл в IPFS (CID + ключ), его скачивает получатель.
   ipfsFile?: IPFSFile;
-  // Only from syncHistory(): a message this account sent (from this or
-  // another installation). Then `from` is the PEER's address, i.e. the chat
-  // it belongs to, not the sender.
+  // Только из syncHistory(): сообщение, которое отправил этот аккаунт (с этой
+  // или другой installation). Тогда `from` — адрес СОБЕСЕДНИКА, то есть чат,
+  // к которому оно относится, а не отправитель.
   own?: boolean;
 };
 
 // Кэш inboxId → адрес. Запрос личности — сетевой вызов; без кэша каждый
 // входящий от одного собеседника стоил бы лишний запрос. Первая
 // Ethereum-личность inbox не меняется, поэтому кэш не устаревает.
-// inboxId -> address. An inbox's first Ethereum identity does not change.
 const addressByInbox = new Map<string, string>();
 
 const resolveAddress = async (inboxId: string): Promise<string | null> => {
@@ -322,14 +571,11 @@ const resolveAddress = async (inboxId: string): Promise<string | null> => {
   return address;
 };
 
-/**
- * Turns an XMTP message into a plain object, or null for anything that is not
- * a text or a file from someone else (reactions, receipts, group updates, our
- * own messages).
- */
 type MessageBody = Omit<IncomingXMTPMessage, 'id' | 'from' | 'sentAt'>;
 
-/** What a message carries, or null for content the app does not show. */
+/**
+ * Что несёт сообщение, или null для контента, который приложение не показывает.
+ */
 const readBody = (message: DecodedMessage): MessageBody | null => {
   const content = message.nativeContent;
   if (message.contentTypeId === HYBRID_TEXT_TYPE_ID) {
@@ -338,6 +584,12 @@ const readBody = (message: DecodedMessage): MessageBody | null => {
   }
   if (message.contentTypeId === IPFS_FILE_TYPE_ID) {
     return { ipfsFile: message.content() as unknown as IPFSFile };
+  }
+  if (message.contentTypeId === HYBRID_REACTION_TYPE_ID) {
+    return { reaction: message.content() as unknown as HybridReaction };
+  }
+  if (content.groupUpdated) {
+    return { groupUpdate: true };
   }
   if (typeof content.text === 'string') {
     return { text: content.text };
@@ -359,6 +611,45 @@ const baseOf = (message: DecodedMessage) => ({
   sentAt: Math.floor(message.sentNs / 1e6),
 });
 
+// topic -> id группы (null для DM). Вид беседы никогда не меняется.
+const groupIdByTopic = new Map<string, string | null>();
+
+const groupIdOf = async (
+  client: Client,
+  message: DecodedMessage,
+): Promise<string | null> => {
+  const topic = message.topic;
+  if (!topic) {
+    return null;
+  }
+  const known = groupIdByTopic.get(topic);
+  if (known !== undefined) {
+    return known;
+  }
+  let conversation = await client.conversations.findConversationByTopic(topic);
+  if (!conversation) {
+    // Не знаем беседу — возможно, нас только что добавили в группу и её ещё
+    // нет в локальной базе XMTP. Считать такое сообщение личным нельзя: оно
+    // легло бы в чат 1:1 с отправителем, а дубль-проверка потом не пустила бы
+    // его в группу. Поэтому одна синхронизация, и если беседа так и не
+    // нашлась — сообщение пропускается (его вернёт догон).
+    await client.conversations.sync();
+    conversation = await client.conversations.findConversationByTopic(topic);
+  }
+  if (!conversation) {
+    throw new Error('Message from an unknown conversation');
+  }
+  const groupId = conversation.version === 'GROUP' ? conversation.id : null;
+  groupIdByTopic.set(topic, groupId);
+  return groupId;
+};
+
+/**
+ * Превращает XMTP-сообщение в простой объект или null для всего, что
+ * приложению не нужно (квитанции, родные реакции XMTP, наши собственные
+ * сообщения). Тексты, файлы, наши реакции и изменения групп остаются;
+ * `groupId` говорит, пришло ли сообщение из группы.
+ */
 export const toIncomingMessage = async (
   client: Client,
   message: DecodedMessage,
@@ -373,24 +664,31 @@ export const toIncomingMessage = async (
   if (!body) {
     return null;
   }
+  const groupId = await groupIdOf(client, message);
+  if (body.groupUpdate && !groupId) {
+    return null;
+  }
   const from = await resolveAddress(message.senderInboxId);
-  return from ? { ...baseOf(message), ...body, from } : null;
+  return from
+    ? { ...baseOf(message), ...body, from, ...(groupId ? { groupId } : {}) }
+    : null;
 };
 
 // 5 с между попытками переоткрыть стрим: достаточно, чтобы не долбить сеть
 // в цикле при её отсутствии, и достаточно мало, чтобы пользователь не
 // заметил паузы после кратковременного обрыва.
 const RECONNECT_DELAY_MS = 5000;
-// How many recent messages per conversation to look at when catching up.
+// Сколько последних сообщений каждой беседы смотрим при догоне.
 const CATCH_UP_LIMIT = 50;
 
 /**
- * Calls `onMessageReceived` for every new message from other people in 1:1
- * conversations, using XMTP's message stream. Also replays what arrived while
- * the app was closed or offline: messages sent after `sinceMs`, up to
- * CATCH_UP_LIMIT per conversation, oldest first (the same message may be
- * delivered more than once: the caller drops duplicates by id).
- * Reopens the stream if it drops. Resolves to a function that stops listening.
+ * Вызывает `onMessageReceived` на каждое новое сообщение от других людей в
+ * личных чатах и группах через стрим XMTP. Заодно догоняет то, что пришло,
+ * пока приложение было закрыто или без сети: сообщения после `sinceMs`, до
+ * CATCH_UP_LIMIT на беседу, старые сначала (одно и то же сообщение может
+ * прийти больше одного раза, дубли отсекает вызывающий по id).
+ * Переоткрывает стрим при обрыве. Возвращает функцию, которая останавливает
+ * приём.
  */
 export const listenForMessages = async (
   client: Client,
@@ -407,7 +705,7 @@ export const listenForMessages = async (
         await onMessageReceived(incoming);
       }
     } catch (error) {
-      // Log only the reason: never message contents.
+      // В лог только причину, никогда не содержимое сообщения.
       console.warn(
         'Skipped an incoming XMTP message:',
         error instanceof Error ? error.message : 'unknown error',
@@ -426,16 +724,18 @@ export const listenForMessages = async (
       }
       open().catch(() => {
         console.warn('XMTP stream could not reopen');
-        // Keep trying: a failed reopen must not end live delivery for good.
+        // Пробуем дальше: одна неудачная попытка не должна насовсем
+        // остановить живой приём.
         scheduleReopen();
       });
     }, RECONNECT_DELAY_MS);
   };
 
   const open = async (): Promise<void> => {
+    // 'all': личные чаты и группы (группа, куда нас добавили, тоже придёт).
     await client.conversations.streamAllMessages(
       handle,
-      'dms',
+      'all',
       undefined,
       () => {
         if (stopped) {
@@ -458,8 +758,11 @@ export const listenForMessages = async (
   try {
     await client.conversations.syncAllConversations();
     const dms = await client.conversations.listDms();
+    const groups = client.conversations.listGroups
+      ? await client.conversations.listGroups()
+      : [];
     const missed: DecodedMessage[] = [];
-    for (const dm of dms) {
+    for (const dm of [...dms, ...groups]) {
       missed.push(
         ...(await dm.messages({
           limit: CATCH_UP_LIMIT,
@@ -488,24 +791,25 @@ export const listenForMessages = async (
   };
 };
 
-// History sync reads each DM newest first, a page at a time, and stops after
-// HISTORY_MAX_PER_DM messages so a huge conversation can't stall the app.
+// Синхронизация истории читает каждый DM от новых к старым постранично и
+// останавливается на HISTORY_MAX_PER_DM, чтобы огромная переписка не
+// подвесила приложение.
 export const HISTORY_PAGE_SIZE = 100;
 export const HISTORY_MAX_PER_DM = 2000;
-// Everything is collected in memory before it is sorted, and anyone can open
-// a DM with you: cap the total too.
+// Перед сортировкой всё собирается в памяти, а написать тебе в DM может кто
+// угодно, поэтому ограничиваем и общее число.
 export const HISTORY_MAX_TOTAL = 10_000;
 
 /**
- * Pulls the whole 1:1 history of this account from the XMTP network: what
- * other installations of the same wallet sent and received, which is what a
- * wallet restored from its seed phrase needs. Calls `onMessage` for every
- * message (both directions; own ones have `own: true` and `from` = the peer),
- * oldest first across all conversations, one at a time. A failing handler
- * skips that message only. Resolves to the number of messages handed over.
+ * Забирает из сети XMTP всю историю личных чатов аккаунта: то, что отправили
+ * и получили другие installation того же кошелька. Это нужно кошельку,
+ * восстановленному из seed-фразы. Вызывает `onMessage` на каждое сообщение
+ * (в обе стороны; у своих `own: true` и `from` = собеседник), старые сначала
+ * по всем беседам, по одному. Если обработчик падает, пропускается только это
+ * сообщение. Возвращает число переданных сообщений.
  *
- * Note: XMTP only gives a new installation the history its other
- * installations still hold (history sync), or what the network still keeps.
+ * XMTP отдаёт новой installation только ту историю, что ещё есть у других
+ * её installation (history sync), или то, что ещё хранит сеть.
  */
 export const syncHistory = async (
   client: Client,
@@ -556,7 +860,7 @@ export const syncHistory = async (
             });
           }
         } catch {
-          // A message that does not decode: skip it.
+          // Не декодируется — пропускаем.
         }
       }
       taken += page.length;
@@ -585,13 +889,15 @@ export const syncHistory = async (
 };
 
 /**
- * Forgets the cached session (and the local XMTP database when one is open),
- * so the next initializeXMTP() starts from the current wallet. Used on sign-out.
+ * Забывает кэшированную сессию (и удаляет локальную базу XMTP, если сессия
+ * была открыта), чтобы следующий initializeXMTP() начал с текущего кошелька.
+ * Используется при выходе из аккаунта.
  */
 export const resetXMTP = async (): Promise<void> => {
   const current = session;
   session = null;
   addressByInbox.clear();
+  groupIdByTopic.clear();
   if (!current) {
     return;
   }
@@ -600,10 +906,10 @@ export const resetXMTP = async (): Promise<void> => {
     client.conversations.cancelStreamAllMessages();
     await client.deleteLocalDatabase();
   } catch {
-    // The session never started, or the database is already gone.
+    // Сессия так и не стартовала или базы уже нет.
   }
 };
 
-/** Name of the key store entry; exported so sign-out can delete it. */
+/** Удаляет ключ базы XMTP из keychain (нужно при выходе из аккаунта). */
 export const clearXMTPKey = (): Promise<boolean> =>
   Keychain.resetGenericPassword({ service: DB_KEY_SERVICE });

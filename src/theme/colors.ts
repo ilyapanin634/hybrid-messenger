@@ -1,52 +1,52 @@
-// The two palettes. Every color the UI draws comes from here (through
-// `useTheme()`), so a screen never hardcodes '#FFFFFF' and the whole app
-// follows the chosen theme.
+// Две палитры. Все цвета интерфейса берутся отсюда (через `useTheme()`), так
+// что экран никогда не хардкодит '#FFFFFF', и всё приложение следует
+// выбранной теме.
 
 export type Palette = {
-  /** True for the dark palette (status bar, navigation theme). */
+  /** true для тёмной палитры (статус-бар, тема навигации). */
   isDark: boolean;
   background: string;
-  /** Inputs, cards, modals: one step above the background. */
+  /** Поля ввода, карточки, модалки: на ступень выше фона. */
   surface: string;
-  /** The message composer strip and other quiet panels. */
+  /** Полоса ввода сообщения и другие спокойные панели. */
   surfaceMuted: string;
   text: string;
   textSecondary: string;
-  /** The accent: buttons, links, own-message elements. */
+  /** Акцент: кнопки, ссылки, элементы своих сообщений. */
   primary: string;
-  /** Accent used as text on a `primarySoft` chip. */
+  /** Акцентный цвет текста на чипе `primarySoft`. */
   primaryStrong: string;
-  /** A tinted accent background (date chips, badges, dividers). */
+  /** Подкрашенный акцентный фон (чипы дат, бейджи, разделители). */
   primarySoft: string;
-  /** Text and icons on top of `primary` (and on the swipe action). */
+  /** Текст и иконки поверх `primary` (и на действии свайпа). */
   onPrimary: string;
-  /** A disabled `primary` button. */
+  /** Неактивная кнопка `primary`. */
   primaryDisabled: string;
   error: string;
   errorSoft: string;
   success: string;
   border: string;
   shadow: string;
-  /** Tint over the blurred (glass) chat header, so its text stays legible. */
+  /** Подкраска поверх размытой (стеклянной) шапки чата, чтобы текст читался. */
   glass: string;
-  /** The dim layer behind modals. */
+  /** Затемнение под модалками. */
   overlay: string;
-  /** Secondary row action (archive) behind a swiped chat row. */
+  /** Второстепенное действие (архив) под сдвинутой строкой чата. */
   swipeAction: string;
-  /** Placeholder behind a file icon or a loading thumbnail. */
+  /** Подложка под иконкой файла или загружающейся миниатюрой. */
   mediaPlaceholder: string;
-  /** Full-screen image viewer. */
+  /** Полноэкранный просмотр картинки. */
   viewerBackground: string;
-  /** A spoiler before it is tapped: unreadable on any bubble. */
+  /** Спойлер до тапа: нечитаем на любом пузыре. */
   spoiler: string;
 
   bubbleMine: string;
   bubbleMineText: string;
-  /** Time, file size and other quiet text inside an own bubble. */
+  /** Время, размер файла и прочий тихий текст в своём пузыре. */
   bubbleMineMuted: string;
-  /** Inline code and revealed spoilers in an own bubble. */
+  /** Inline-код и раскрытые спойлеры в своём пузыре. */
   bubbleMineInset: string;
-  /** The unfilled part of a voice message's progress bar. */
+  /** Незаполненная часть прогресс-бара голосового сообщения. */
   bubbleMineTrack: string;
   bubbleTheirs: string;
   bubbleTheirsText: string;
@@ -55,7 +55,7 @@ export type Palette = {
   bubbleTheirsTrack: string;
 };
 
-// Light is the look the app always had.
+// Светлая — тот вид, который у приложения был всегда.
 export const lightColors: Palette = {
   isDark: false,
   background: '#FFFFFF',
@@ -92,8 +92,8 @@ export const lightColors: Palette = {
   bubbleTheirsTrack: 'rgba(21,101,192,0.25)',
 };
 
-// Deep near-black surfaces, a muted blue accent, own bubbles dark navy and
-// the peer's dark gray.
+// Глубокие почти чёрные поверхности, приглушённый синий акцент, свои пузыри
+// тёмно-синие, пузыри собеседника тёмно-серые.
 export const darkColors: Palette = {
   isDark: true,
   background: '#121212',
@@ -130,7 +130,7 @@ export const darkColors: Palette = {
   bubbleTheirsTrack: 'rgba(147,197,253,0.3)',
 };
 
-/** What the user picks: follow the phone, or force one palette. */
+/** Что выбирает пользователь: следовать телефону или принудительно одна палитра. */
 export type ThemeMode = 'system' | 'light' | 'dark';
 
 export const THEME_MODES: readonly ThemeMode[] = ['system', 'light', 'dark'];
@@ -139,7 +139,7 @@ export const isThemeMode = (value: unknown): value is ThemeMode =>
   typeof value === 'string' &&
   (THEME_MODES as readonly string[]).includes(value);
 
-/** The palette for a mode, given the phone's own setting for 'system'. */
+/** Палитра для режима; для 'system' учитывается собственная настройка телефона. */
 export const resolvePalette = (
   mode: ThemeMode,
   systemScheme: 'light' | 'dark' | null | undefined,

@@ -79,7 +79,6 @@ describe('signOut', () => {
       service: 'com.hybridmessenger.wallet',
     });
     expect(MessengerService.startServices).toHaveBeenCalledTimes(1);
-    // The next identity is a different one.
     expect(await getWalletAddress()).not.toBe(before);
   });
 

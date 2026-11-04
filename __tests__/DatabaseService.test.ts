@@ -7,8 +7,8 @@ const sql = () => execute.mock.calls.map(call => String(call[0]));
 
 beforeEach(() => execute.mockClear());
 
-// The service opens its own connection; the mock hands out a fresh object per
-// open() call, so take the most recent one.
+// Сервис открывает своё соединение, а мок отдаёт новый объект на каждый вызов
+// open(), поэтому берём последний.
 const serviceDb = () => {
   const { results } = (open as jest.Mock).mock;
   return results[results.length - 1].value;
@@ -42,7 +42,7 @@ it('persists the unread count', async () => {
 
 describe('media and archive columns', () => {
   it('adds the new columns to older databases', async () => {
-    // Pretend every column is missing: PRAGMA table_info returns no rows.
+    // Делаем вид, что колонок нет: PRAGMA table_info возвращает пустой результат.
     await DatabaseService.init();
 
     const alters = sql().filter(q => /ALTER TABLE/.test(q));
@@ -173,6 +173,8 @@ it('writes media fields and a media preview when inserting a message', async () 
     'a.pdf',
     'application/pdf',
     77,
+    // reactions: пока нет.
+    null,
   ]);
   expect(preview[1]).toEqual(['a.pdf', 9, 'c1']);
 });
@@ -192,7 +194,7 @@ it('deletes a message and updates the chat preview in one transaction', async ()
     expect.stringContaining('DELETE FROM messages'),
     ['m1', 'c1'],
   );
-  // Our own copy waiting in the Bluetooth relay queue goes too.
+  // Своя копия, ждущая в очереди ретрансляции Bluetooth, тоже удаляется.
   expect(tx.execute).toHaveBeenNthCalledWith(
     2,
     'DELETE FROM relay_queue WHERE id = ?;',
@@ -313,6 +315,7 @@ describe('first launch and sign-out', () => {
     expect(tx.execute.mock.calls.map(call => String(call[0]))).toEqual([
       'DELETE FROM messages;',
       'DELETE FROM chats;',
+      'DELETE FROM chat_participants;',
       'DELETE FROM relay_queue;',
       'DELETE FROM mesh_peers;',
       expect.stringContaining('INSERT OR IGNORE INTO chats'),
@@ -332,7 +335,7 @@ describe('first launch and sign-out', () => {
     );
 
     await expect(DatabaseService.reset()).rejects.toThrow('disk full');
-    // Nothing was run outside the (rolled back) transaction.
+    // Вне (откатившейся) транзакции ничего не выполнялось.
     expect(sql().filter(q => /DELETE FROM/.test(q))).toEqual([]);
   });
 
@@ -343,7 +346,7 @@ describe('first launch and sign-out', () => {
     (serviceDb().transaction as jest.Mock).mockImplementationOnce(
       async (run: (tx: unknown) => Promise<void>) => run(tx),
     );
-    execute.mockResolvedValueOnce({ rows: [] }); // chats table missing
+    execute.mockResolvedValueOnce({ rows: [] }); // таблицы chats нет
     execute.mockResolvedValueOnce({ rows: [] }); // (CREATE chats)
     const before = Date.now();
 
@@ -353,7 +356,7 @@ describe('first launch and sign-out', () => {
       call => (call[1] as unknown[])?.[0] === 'chat-1',
     );
     const updatedAt = (chat1?.[1] as number[])[4];
-    // "an hour ago", not 16 hours ago.
+    // «час назад», а не 16 часов назад.
     expect(before - updatedAt).toBeLessThan(61 * 60 * 1000);
     expect(before - updatedAt).toBeGreaterThanOrEqual(59 * 60 * 1000);
   });
@@ -404,7 +407,7 @@ describe('getMessagesForChatPaginated', () => {
   });
 
   it('returns the page oldest first', async () => {
-    // SQLite hands the rows back newest first.
+    // SQLite отдаёт строки от новых к старым.
     execute.mockResolvedValueOnce({
       rows: [row('m3', 3), row('m2', 2), row('m1', 1)],
     });
@@ -424,5 +427,173 @@ describe('getMessagesForChatPaginated', () => {
     await expect(
       DatabaseService.getMessagesForChatPaginated('c1', limit, offset),
     ).rejects.toThrow();
+  });
+});
+
+describe('reactions and group chats', () => {
+  const ALICE = '0x1111111111111111111111111111111111111111';
+  const BOB = '0x2222222222222222222222222222222222222222';
+
+  const runTransactions = () => {
+    const tx = {
+      execute: jest.fn(async (..._args: unknown[]) => ({ rows: [] })),
+    };
+    (serviceDb().transaction as jest.Mock).mockImplementation(
+      async (run: (t: unknown) => Promise<void>) => run(tx),
+    );
+    return tx;
+  };
+
+  afterEach(() => {
+    (serviceDb().transaction as jest.Mock).mockReset();
+  });
+
+  it('adds reactions, groupId and the chat_participants table on init', async () => {
+    await DatabaseService.init();
+
+    const all = sql().join('\n');
+    expect(all).toContain('ALTER TABLE messages ADD COLUMN reactions TEXT');
+    expect(all).toContain('ALTER TABLE chats ADD COLUMN groupId TEXT');
+    expect(all).toMatch(
+      /CREATE TABLE IF NOT EXISTS chat_participants \(\s*chatId TEXT NOT NULL,\s*walletAddress TEXT NOT NULL,\s*PRIMARY KEY \(chatId, walletAddress\)/,
+    );
+  });
+
+  it('stores reactions as JSON, and NULL when there are none', async () => {
+    await DatabaseService.setMessageReactions('m1', { me: '❤️' });
+    await DatabaseService.setMessageReactions('m2', undefined);
+
+    expect(execute).toHaveBeenCalledWith(
+      'UPDATE messages SET reactions = ? WHERE id = ?;',
+      ['{"me":"❤️"}', 'm1'],
+    );
+    expect(execute).toHaveBeenCalledWith(
+      'UPDATE messages SET reactions = ? WHERE id = ?;',
+      [null, 'm2'],
+    );
+  });
+
+  it('reads reactions back with the message, validated', async () => {
+    execute.mockResolvedValueOnce({
+      rows: [
+        {
+          id: 'm1',
+          chatId: 'c1',
+          text: 'hi',
+          senderId: 'me',
+          timestamp: 1,
+          status: 'sent',
+          reactions: JSON.stringify({ me: '🔥', bogus: '🔥', [ALICE]: 'x' }),
+        },
+      ],
+    });
+
+    const [message] = await DatabaseService.getMessagesForChatPaginated(
+      'c1',
+      50,
+      0,
+    );
+
+    expect(message.reactions).toEqual({ me: '🔥' });
+    expect(String(execute.mock.calls[0][0])).toContain('reactions');
+  });
+
+  it('finds the chat and reactions of a message not in memory', async () => {
+    execute.mockResolvedValueOnce({
+      rows: [{ chatId: 'c1', reactions: '{"me":"👍"}' }],
+    });
+    expect(await DatabaseService.getMessageReactions('old')).toEqual({
+      chatId: 'c1',
+      reactions: { me: '👍' },
+    });
+
+    execute.mockResolvedValueOnce({ rows: [] });
+    expect(await DatabaseService.getMessageReactions('missing')).toBeNull();
+  });
+
+  it('creates a group chat and its members in one transaction', async () => {
+    const tx = runTransactions();
+
+    await DatabaseService.createChat({
+      id: 'g1',
+      name: 'Поход',
+      lastMessage: '',
+      unreadCount: 0,
+      groupId: 'group-xyz',
+      participants: [ALICE, BOB],
+    });
+
+    const calls = tx.execute.mock.calls as unknown as [string, unknown[]][];
+    expect(calls[0][0]).toContain('groupId');
+    expect(calls[0][1]).toEqual(
+      expect.arrayContaining(['g1', 'Поход', 'group-xyz']),
+    );
+    expect(calls.slice(1).map(call => call[1])).toEqual([
+      ['g1', ALICE],
+      ['g1', BOB],
+    ]);
+    expect(String(calls[1][0])).toContain(
+      'INSERT OR IGNORE INTO chat_participants (chatId, walletAddress)',
+    );
+  });
+
+  it('replaces a group name and its members together', async () => {
+    const tx = runTransactions();
+
+    await DatabaseService.updateGroupChat('g1', 'Новое', [BOB]);
+
+    expect(tx.execute.mock.calls.map(call => call[1])).toEqual([
+      ['Новое', 'g1'],
+      ['g1'],
+      ['g1', BOB],
+    ]);
+  });
+
+  it('loads groups with their members in one extra query', async () => {
+    execute
+      .mockResolvedValueOnce({
+        rows: [
+          {
+            id: 'g1',
+            name: 'Поход',
+            lastMessage: '',
+            unreadCount: 0,
+            groupId: 'group-xyz',
+          },
+          { id: 'c1', name: 'Alice', lastMessage: '', peerAddress: ALICE },
+        ],
+      })
+      .mockResolvedValueOnce({
+        rows: [
+          { chatId: 'g1', walletAddress: ALICE },
+          { chatId: 'g1', walletAddress: BOB },
+        ],
+      });
+
+    const chats = await DatabaseService.getAllChats();
+
+    expect(chats[0]).toMatchObject({
+      id: 'g1',
+      groupId: 'group-xyz',
+      participants: [ALICE, BOB],
+    });
+    expect(chats[1].groupId).toBeUndefined();
+    expect(chats[1].participants).toBeUndefined();
+    expect(execute).toHaveBeenCalledTimes(2);
+  });
+
+  it('a 1:1 chat is still a single INSERT without a transaction', async () => {
+    await DatabaseService.createChat({
+      id: 'c9',
+      name: 'Bob',
+      lastMessage: '',
+      unreadCount: 0,
+      peerAddress: BOB,
+    });
+
+    expect(serviceDb().transaction).not.toHaveBeenCalled();
+    expect(execute.mock.calls[0][1]).toEqual(
+      expect.arrayContaining(['c9', BOB]),
+    );
   });
 });

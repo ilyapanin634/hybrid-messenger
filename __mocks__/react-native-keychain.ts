@@ -1,6 +1,6 @@
-// In-memory stand-in for the native Keychain/Keystore, keyed by service. The
-// store lives on globalThis so it survives jest.resetModules(), like the real
-// Keychain survives an app restart.
+// Замена нативного Keychain/Keystore в памяти, ключ — service. Хранилище живёт
+// на globalThis и переживает jest.resetModules(), как настоящий Keychain
+// переживает перезапуск приложения.
 type Entry = { username: string; password: string };
 const globalStore = globalThis as { __keychainStore?: Map<string, Entry> };
 const store = (globalStore.__keychainStore ??= new Map<string, Entry>());

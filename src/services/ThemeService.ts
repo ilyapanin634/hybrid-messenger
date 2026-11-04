@@ -1,11 +1,10 @@
 import AsyncStorage from '@react-native-async-storage/async-storage';
 import { isThemeMode, type ThemeMode } from '../theme/colors';
 
-// The chosen theme mode. Like the onboarding flag it is not a secret, so it
-// lives in AsyncStorage.
+// Выбранная тема, как и флаг онбординга, не секрет — поэтому в AsyncStorage.
 const THEME_KEY = 'theme:mode';
 
-/** The saved mode; 'system' when nothing valid is saved or the read fails. */
+/** 'system', если ничего корректного не сохранено или чтение не удалось. */
 export const loadThemeMode = async (): Promise<ThemeMode> => {
   try {
     const value = await AsyncStorage.getItem(THEME_KEY);
@@ -15,7 +14,7 @@ export const loadThemeMode = async (): Promise<ThemeMode> => {
   }
 };
 
-/** Remembers the mode. Never throws: a failed write only loses the choice. */
+/** Никогда не бросает: неудачная запись теряет только выбор темы. */
 export const saveThemeMode = async (mode: ThemeMode): Promise<void> => {
   try {
     await AsyncStorage.setItem(THEME_KEY, mode);

@@ -1,4 +1,4 @@
-// In-memory AsyncStorage on globalThis, so it survives jest.resetModules().
+// AsyncStorage в памяти на globalThis, чтобы переживать jest.resetModules().
 const holder = globalThis as { __asyncStorage?: Map<string, string> };
 const store = (holder.__asyncStorage ??= new Map<string, string>());
 

@@ -22,33 +22,36 @@ import { DatabaseService } from '../services/DatabaseService';
 import { deleteMedia } from '../services/MediaService';
 import { stopPlayback, usePlayer } from '../services/VoicePlayer';
 import { previewText } from './messagePreview';
+import { withReaction, type Reactions } from './reactions';
 
-// pending: saved locally, not yet handed to a transport.
-// sent: delivered to the XMTP network.
-// mesh: sent (outgoing) or received (incoming) over the Bluetooth mesh.
-// failed: could not be sent.
-// read: the recipient has read it. Nothing sets this yet: it needs read
-// receipts from the peer.
+// pending — сохранено локально, транспорту ещё не передано.
+// sent — доставлено в сеть XMTP.
+// mesh — отправлено (исходящее) или получено (входящее) через Bluetooth-mesh.
+// failed — отправить не удалось.
+// read — получатель прочитал. Пока этот статус никто не ставит: нужны
+// уведомления о прочтении от собеседника.
 export type MessageStatus = 'pending' | 'sent' | 'mesh' | 'failed' | 'read';
 
-// What an attachment is, which decides how the bubble draws it.
+// Тип вложения: от него зависит, как пузырь его рисует.
 export type MediaKind = 'image' | 'video' | 'audio' | 'file';
 
 export interface Message {
   id: string;
-  // The caption for a media message; may be empty.
+  // Для медиа это подпись; может быть пустой.
   text: string;
   senderId: string;
   timestamp: number;
   chatId?: string;
   status?: MessageStatus;
-  // Absolute file:// path of the attachment inside the app's own storage.
+  // Абсолютный путь file:// к вложению в хранилище приложения.
   mediaUrl?: string;
   mediaKind?: MediaKind;
   mediaName?: string;
   mediaMime?: string;
-  // Size in bytes.
+  // Байты.
   mediaSize?: number;
+  // Кто какую реакцию поставил ('me' или адрес в нижнем регистре -> эмодзи).
+  reactions?: Reactions;
 }
 
 export interface Chat {
@@ -56,14 +59,20 @@ export interface Chat {
   name: string;
   lastMessage: string;
   unreadCount: number;
-  // The peer's Ethereum address, used to reach them over XMTP.
+  // Ethereum-адрес собеседника, по нему пишем через XMTP.
   peerAddress?: string;
-  // Archived chats leave the main list and show up under "Архив".
   isArchived?: boolean;
+  // Только у группы: id XMTP-группы. peerAddress у группы нет.
+  groupId?: string;
+  // Участники группы, кроме нашего кошелька (адреса в checksum-формате).
+  participants?: string[];
 }
 
-// How many messages of a chat are kept in memory at first, and how many each
-// "scroll up" adds. The rest stays in SQLite until it is asked for.
+export const isGroupChat = (chat: Pick<Chat, 'groupId'> | undefined) =>
+  Boolean(chat?.groupId);
+
+// Сколько сообщений чата держим в памяти сразу и сколько добавляет каждая
+// прокрутка вверх; остальное лежит в SQLite, пока не понадобится.
 // 50 — это несколько экранов сообщений: хватает, чтобы открыть чат без
 // подгрузки, и мало, чтобы гидратация всех чатов на старте была быстрой.
 export const MESSAGE_PAGE_SIZE = 50;
@@ -72,23 +81,21 @@ interface ChatState {
   chats: Chat[];
   currentChatId: string | null;
   messages: Record<string, Message[]>;
-  // Whether SQLite holds messages older than the ones loaded for a chat.
+  // Есть ли в SQLite сообщения старше уже загруженных.
   hasMoreMessages: Record<string, boolean>;
-  // Chats with an older page being fetched right now.
   loadingOlder: Record<string, boolean>;
-  // Stealth mode: opening a chat does not clear its unread count. In memory
-  // only, so it is off again after a restart.
+  // Скрытый режим: открытие чата не сбрасывает счётчик непрочитанных. Только
+  // в памяти, поэтому после перезапуска снова выключен.
   hiddenRead: boolean;
-  // null when no chat is open.
   setCurrentChat: (chatId: string | null) => void;
   setHiddenRead: (enabled: boolean) => void;
   markChatRead: (chatId: string) => Promise<void>;
   deleteMessage: (chatId: string, messageId: string) => Promise<void>;
   setChatArchived: (chatId: string, archived: boolean) => Promise<void>;
-  // `countUnread: false` stores an incoming message without raising the
-  // chat's unread count (history restored from the network).
-  // `optimistic: true` shows the message first and saves it afterwards; if
-  // the save fails it is taken off the screen again and the error rethrown.
+  // `countUnread: false` сохраняет входящее, не увеличивая счётчик
+  // непрочитанных (история, восстановленная из сети).
+  // `optimistic: true` сначала показывает сообщение, потом сохраняет; если
+  // запись не удалась, оно убирается с экрана и ошибка пробрасывается дальше.
   addMessage: (
     chatId: string,
     message: Message,
@@ -100,7 +107,26 @@ interface ChatState {
     status: MessageStatus,
   ) => Promise<void>;
   createChat: (name: string, peerAddress?: string) => Promise<Chat>;
-  // Loads the next page of older messages for a chat from SQLite.
+  // Чат XMTP-группы (сначала пишется в SQLite вместе с участниками).
+  createGroupChat: (
+    name: string,
+    groupId: string,
+    participants: string[],
+  ) => Promise<Chat>;
+  updateGroupChat: (
+    chatId: string,
+    name: string,
+    participants: string[],
+  ) => Promise<void>;
+  // Ставит (`emoji`) или снимает (null) реакцию `reactor` на сообщение чата
+  // `chatId`, даже если сообщение не загружено в память. false, если такого
+  // сообщения в чате нет.
+  applyReaction: (
+    chatId: string,
+    messageId: string,
+    reactor: string,
+    emoji: string | null,
+  ) => Promise<boolean>;
   loadOlderMessages: (chatId: string) => Promise<void>;
   hydrate: () => Promise<void>;
 }
@@ -110,20 +136,27 @@ export type AddMessageOptions = {
   optimistic?: boolean;
 };
 
-// Ids of messages shown optimistically and not yet in SQLite. They don't
-// count towards the pagination offset, which is a position in SQLite.
-// The value is the save in progress (it never rejects), so a delete can wait
-// for it: deleting first and saving afterwards would bring the message back
-// after a restart.
+// Id сообщений, показанных оптимистично и ещё не записанных в SQLite. В
+// offset пагинации они не входят: это позиция в SQLite. Значение — идущая
+// запись (никогда не отклоняется), чтобы удаление могло её дождаться: если
+// сначала удалить, а потом записать, сообщение вернётся после перезапуска.
 const unsaved = new Map<string, Promise<void>>();
 
-/** Messages of a chat that are in memory AND in SQLite. */
+/** Сообщения чата, которые есть и в памяти, И в SQLite. */
 const savedCount = (messages: Message[] | undefined): number =>
   (messages ?? []).filter(message => !unsaved.has(message.id)).length;
 
-// Logs carry only the reason, never the raw error object.
+// В лог идёт только причина, а не сам объект ошибки.
 const reasonOf = (error: unknown) =>
   error instanceof Error ? error.message : 'unknown error';
+
+const newChatId = () =>
+  `chat-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
+
+// Реакции читаются, меняются и записываются обратно: две одновременно (своё
+// нажатие и входящая) начали бы с одного старого значения, и одна потерялась
+// бы. Поэтому они идут строго по очереди.
+let reactionQueue: Promise<unknown> = Promise.resolve();
 
 export const useChatStore = create<ChatState>()((set, get) => ({
   chats: [],
@@ -144,7 +177,7 @@ export const useChatStore = create<ChatState>()((set, get) => ({
   },
   setHiddenRead: enabled => {
     set({ hiddenRead: enabled });
-    // Switching stealth off while a chat is open reads it right away.
+    // Если выключить скрытый режим при открытом чате, он сразу прочитывается.
     const { currentChatId } = get();
     if (!enabled && currentChatId) {
       get()
@@ -167,7 +200,7 @@ export const useChatStore = create<ChatState>()((set, get) => ({
     await DatabaseService.setUnreadCount(chatId, 0);
   },
   deleteMessage: async (chatId, messageId) => {
-    // A message shown optimistically may still be on its way to SQLite.
+    // Оптимистичное сообщение может ещё записываться в SQLite.
     await unsaved.get(messageId);
     const deleted = (get().messages[chatId] ?? []).find(
       message => message.id === messageId,
@@ -178,14 +211,14 @@ export const useChatStore = create<ChatState>()((set, get) => ({
     const last = remaining[remaining.length - 1];
     const lastMessage = last ? previewText(last) : '';
 
-    // Persist first, like addMessage: a failed delete leaves the UI as is.
+    // Сначала база, как в addMessage: если удалить не вышло, экран не меняется.
     await DatabaseService.deleteMessage(chatId, messageId, lastMessage);
     if (deleted?.mediaUrl) {
-      // Don't keep playing (or holding open) a file that is about to go.
+      // Не играем (и не держим открытым) файл, который сейчас удалим.
       if (usePlayer.getState().uri === deleted.mediaUrl) {
         await stopPlayback().catch(() => {});
       }
-      // Best effort: a leftover file is harmless, a failed delete is not.
+      // По возможности: лишний файл безвреден, в отличие от сорванного удаления.
       deleteMedia(deleted.mediaUrl).catch(() => {});
     }
 
@@ -234,13 +267,12 @@ export const useChatStore = create<ChatState>()((set, get) => ({
       }));
 
     if (!options?.optimistic) {
-      // Persist first so the UI never shows a message that isn't on disk.
+      // Сначала база, чтобы экран не показывал того, чего нет на диске.
       await DatabaseService.insertMessage({ ...message, chatId });
       show();
       return;
     }
 
-    // Optimistic: on screen at once (as `pending`), then saved.
     const previousPreview =
       get().chats.find(chat => chat.id === chatId)?.lastMessage ?? '';
     show();
@@ -255,7 +287,7 @@ export const useChatStore = create<ChatState>()((set, get) => ({
     try {
       await save;
     } catch (error) {
-      // Never saved, so it must not stay on screen (or be sent).
+      // Не сохранилось — значит, не должно оставаться на экране (и уходить в сеть).
       set(state => {
         const remaining = (state.messages[chatId] ?? []).filter(
           item => item.id !== message.id,
@@ -291,9 +323,7 @@ export const useChatStore = create<ChatState>()((set, get) => ({
     await DatabaseService.updateMessageStatus(messageId, status);
   },
   createChat: async (name, peerAddress) => {
-    const chatId = `chat-${Date.now()}-${Math.random()
-      .toString(36)
-      .slice(2, 8)}`;
+    const chatId = newChatId();
     const chat: Chat = {
       id: chatId,
       name,
@@ -312,6 +342,72 @@ export const useChatStore = create<ChatState>()((set, get) => ({
 
     return chat;
   },
+  createGroupChat: async (name, groupId, participants) => {
+    const chat: Chat = {
+      id: newChatId(),
+      name,
+      lastMessage: '',
+      unreadCount: 0,
+      groupId,
+      participants,
+    };
+    await DatabaseService.createChat(chat);
+    set(state => ({
+      chats: [chat, ...state.chats],
+      messages: { ...state.messages, [chat.id]: [] },
+      hasMoreMessages: { ...state.hasMoreMessages, [chat.id]: false },
+    }));
+    return chat;
+  },
+  updateGroupChat: async (chatId, name, participants) => {
+    await DatabaseService.updateGroupChat(chatId, name, participants);
+    set(state => ({
+      chats: state.chats.map(chat =>
+        chat.id === chatId ? { ...chat, name, participants } : chat,
+      ),
+    }));
+  },
+  applyReaction: (chatId, messageId, reactor, emoji) => {
+    const run = async (): Promise<boolean> => {
+      // Своё оптимистичное сообщение может ещё записываться на диск.
+      await unsaved.get(messageId);
+      const loaded = (get().messages[chatId] ?? []).find(
+        message => message.id === messageId,
+      );
+      let current: Reactions | undefined;
+      if (loaded) {
+        current = loaded.reactions;
+      } else {
+        // Старше того, что в памяти, — ищем в SQLite. Подходит только
+        // сообщение ЭТОГО чата, чтобы собеседник не мог трогать чужие чаты.
+        const stored = await DatabaseService.getMessageReactions(messageId);
+        if (!stored || stored.chatId !== chatId) {
+          return false;
+        }
+        current = stored.reactions;
+      }
+      const next = withReaction(current, reactor, emoji);
+      if (next === current) {
+        return true;
+      }
+      // Сначала база, как и для всех входящих изменений.
+      await DatabaseService.setMessageReactions(messageId, next);
+      set(state => ({
+        messages: {
+          ...state.messages,
+          [chatId]: (state.messages[chatId] ?? []).map(message =>
+            message.id === messageId
+              ? { ...message, reactions: next }
+              : message,
+          ),
+        },
+      }));
+      return true;
+    };
+    const result = reactionQueue.then(run, run);
+    reactionQueue = result.catch(() => {});
+    return result;
+  },
   loadOlderMessages: async chatId => {
     const state = get();
     if (state.loadingOlder[chatId] || state.hasMoreMessages[chatId] === false) {
@@ -321,13 +417,11 @@ export const useChatStore = create<ChatState>()((set, get) => ({
       loadingOlder: { ...current.loadingOlder, [chatId]: true },
     }));
     try {
-      // The offset is what is already in memory: it is always the newest
-      // messages (new ones are written to SQLite before they are shown).
-      // OFFSET в SQLite = «сколько самых новых уже есть в памяти». Сообщение,
+      // OFFSET в SQLite = «сколько самых новых уже есть в памяти» (в памяти
+      // всегда самые новые: новые пишутся в SQLite до показа). Сообщение,
       // которое ещё сохраняется (оптимистичное), в памяти есть, а в базе
       // нет; посчитай мы его, страница сдвинулась бы на одно и одно старое
       // сообщение никогда бы не загрузилось.
-      // Optimistic messages still being saved are not in SQLite yet.
       const offset = savedCount(get().messages[chatId]);
       const page = await DatabaseService.getMessagesForChatPaginated(
         chatId,
@@ -361,7 +455,7 @@ export const useChatStore = create<ChatState>()((set, get) => ({
     await DatabaseService.init();
 
     const chats = await DatabaseService.getAllChats();
-    // Only the latest page of each chat; older history is loaded on demand.
+    // Только последняя страница каждого чата; старое подгружается по запросу.
     const pages = await Promise.all(
       chats.map(chat =>
         DatabaseService.getMessagesForChatPaginated(
@@ -384,10 +478,10 @@ export const useChatStore = create<ChatState>()((set, get) => ({
 }));
 
 /**
- * Resolves (never rejects) once the first hydrate() has finished. hydrate()
- * REPLACES the in-memory chats and messages, so anything added to the store
- * before it finishes would vanish from the screen; MessengerService waits for
- * this before storing incoming messages.
+ * Завершается (никогда не отклоняется), когда отработал первый hydrate().
+ * hydrate() ЗАМЕНЯЕТ чаты и сообщения в памяти, так что добавленное в стор до
+ * его окончания пропало бы с экрана; MessengerService ждёт этого промиса,
+ * прежде чем сохранять входящие.
  */
 export const storeReady: Promise<void> = useChatStore
   .getState()

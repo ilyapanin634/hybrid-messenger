@@ -1,9 +1,9 @@
 import React from 'react';
 import { StyleSheet, View } from 'react-native';
 
-// Icons drawn from Views, like MessageStatusIcon: no icon font is installed.
+// Иконки собраны из View, как в MessageStatusIcon: шрифта с иконками в проекте нет.
 
-/** An eye; with `crossed` a slash goes through it. */
+/** Глаз; с `crossed` его перечёркивает косая черта. */
 export function EyeIcon({
   color,
   crossed = false,
@@ -48,7 +48,6 @@ const eye = StyleSheet.create({
   },
 });
 
-/** A bookmark ribbon with a notched bottom. */
 export function BookmarkIcon({
   color,
   size = 24,
@@ -56,7 +55,7 @@ export function BookmarkIcon({
 }: {
   color: string;
   size?: number;
-  // Background behind the icon; the notch is cut out with a square of it.
+  // Фон под иконкой: вырез внизу закладки — это квадрат такого цвета.
   notchColor: string;
 }) {
   const width = size * 0.5;
@@ -66,7 +65,7 @@ export function BookmarkIcon({
       testID="bookmark-icon"
     >
       <View
-        // Sizes depend on the `size` prop.
+        // Размеры зависят от пропа `size`.
         // eslint-disable-next-line react-native/no-inline-styles
         style={{
           position: 'absolute',
@@ -82,7 +81,6 @@ export function BookmarkIcon({
   );
 }
 
-/** A person: head and shoulders. */
 export function ProfileIcon({ color }: { color: string }) {
   return (
     <View style={person.box} testID="profile-icon">
@@ -102,4 +100,83 @@ const person = StyleSheet.create({
     borderTopLeftRadius: 10,
     borderTopRightRadius: 10,
   },
+});
+
+/** Два человека, один за другим: групповой чат. */
+export function GroupIcon({
+  color,
+  size = 24,
+}: {
+  color: string;
+  size?: number;
+}) {
+  const scale = size / 24;
+  return (
+    <View
+      style={[group.box, { width: size, height: size }]}
+      testID="group-icon"
+    >
+      {/* Второй человек сзади, поменьше и правее. */}
+      <View style={[group.back, { transform: [{ scale }] }]}>
+        <View style={[person.head, { backgroundColor: color }]} />
+        <View style={[person.shoulders, { backgroundColor: color }]} />
+      </View>
+      <View style={[group.front, { transform: [{ scale }] }]}>
+        <View style={[person.head, { backgroundColor: color }]} />
+        <View style={[person.shoulders, { backgroundColor: color }]} />
+      </View>
+    </View>
+  );
+}
+
+const group = StyleSheet.create({
+  box: { alignItems: 'center', justifyContent: 'center' },
+  back: {
+    position: 'absolute',
+    top: 0,
+    left: 6,
+    width: 24,
+    alignItems: 'center',
+    opacity: 0.6,
+  },
+  front: {
+    position: 'absolute',
+    top: 3,
+    left: -3,
+    width: 24,
+    alignItems: 'center',
+  },
+});
+
+export function PinIcon({
+  color,
+  dotColor,
+}: {
+  color: string;
+  dotColor: string;
+}) {
+  return (
+    <View style={pin.box} testID="pin-icon">
+      <View style={[pin.drop, { backgroundColor: color }]}>
+        <View style={[pin.dot, { backgroundColor: dotColor }]} />
+      </View>
+    </View>
+  );
+}
+
+const pin = StyleSheet.create({
+  box: { width: 28, height: 32, alignItems: 'center' },
+  // Квадрат с тремя скруглёнными углами, повёрнутый на 45°: капля острием вниз.
+  drop: {
+    width: 22,
+    height: 22,
+    marginTop: 2,
+    borderTopLeftRadius: 11,
+    borderTopRightRadius: 11,
+    borderBottomLeftRadius: 11,
+    transform: [{ rotate: '45deg' }],
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  dot: { width: 8, height: 8, borderRadius: 4 },
 });

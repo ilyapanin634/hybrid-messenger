@@ -6,6 +6,7 @@ import { SafeAreaProvider } from 'react-native-safe-area-context';
 import ChatListScreen from './src/screens/ChatListScreen';
 import ChatScreen from './src/screens/ChatScreen';
 import AddContactScreen from './src/screens/AddContactScreen';
+import CreateGroupScreen from './src/screens/CreateGroupScreen';
 import ProfileScreen from './src/screens/ProfileScreen';
 import OnboardingScreen from './src/screens/OnboardingScreen';
 import { isOnboardingDone } from './src/services/OnboardingService';
@@ -16,23 +17,22 @@ import { startServices } from './src/MessengerService';
 
 const Stack = createNativeStackNavigator<RootStackParamList>();
 
-// Opening a chat slides it in from the right (and back out on "Back").
 export const CHAT_SCREEN_OPTIONS = {
   animation: 'slide_from_right',
   animationDuration: 280,
 } as const;
 
 export default function App() {
-  // null until the saved flag is read, so the right first screen is chosen
-  // without flashing the chat list at a new user.
+  // null, пока флаг не прочитан: так сразу выбирается нужный первый экран и
+  // новый пользователь не видит мелькнувший список чатов.
   const [onboarded, setOnboarded] = useState<boolean | null>(null);
   const { colors, isDark } = useTheme();
   const navigationTheme = useMemo(() => buildNavigationTheme(colors), [colors]);
 
   useEffect(() => {
     let cancelled = false;
-    // The saved theme is read together with the flag, so the first frame is
-    // already in the right colors (no light flash for a dark-mode user).
+    // Тема читается вместе с флагом, чтобы первый кадр уже был в нужных
+    // цветах (без белой вспышки у тех, кто выбрал тёмную).
     Promise.all([isOnboardingDone(), useThemeStore.getState().hydrate()]).then(
       ([done]) => {
         if (!cancelled) {
@@ -46,7 +46,8 @@ export default function App() {
   }, []);
 
   useEffect(() => {
-    // Bluetooth may be off or permission denied: the app still works online.
+    // Bluetooth может быть выключен или без разрешения — онлайн приложение
+    // всё равно работает.
     startServices();
   }, []);
 
@@ -70,11 +71,12 @@ export default function App() {
           <Stack.Screen
             name="Chat"
             component={ChatScreen}
-            // Native transition (UI thread), the same on both platforms;
-            // Android's default would otherwise be a fade.
+            // Нативный переход (на UI-потоке), одинаковый на обеих платформах;
+            // на Android по умолчанию было бы затухание.
             options={CHAT_SCREEN_OPTIONS}
           />
           <Stack.Screen name="AddContact" component={AddContactScreen} />
+          <Stack.Screen name="CreateGroup" component={CreateGroupScreen} />
           <Stack.Screen name="Profile" component={ProfileScreen} />
         </Stack.Navigator>
       </NavigationContainer>

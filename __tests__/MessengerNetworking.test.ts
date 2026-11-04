@@ -1,5 +1,5 @@
-// History sync, IPFS files, local notifications and the relay queue, as
-// MessengerService wires them together.
+// Синхронизация истории, файлы через IPFS, локальные уведомления и relay-очередь
+// в связке через MessengerService.
 import { AppState } from 'react-native';
 import NetInfo from '@react-native-community/netinfo';
 import notifee from '@notifee/react-native';
@@ -77,7 +77,7 @@ const setAppState = (state: string) => {
   (AppState as { currentState: unknown }).currentState = state;
 };
 
-// Notifications are fired without being awaited.
+// Уведомления запускаются без await.
 const settle = async () => {
   for (let i = 0; i < 5; i++) {
     await new Promise(resolve => setImmediate(resolve));
@@ -156,11 +156,11 @@ describe('history sync (task 1)', () => {
     const stored = messagesIn('chat-a');
     expect(stored.map(m => [m.id, m.senderId, m.status, m.text])).toEqual([
       [`mesh-${PEER.toLowerCase()}-msg-peer-1`, PEER, 'sent', 'hi'],
-      // Our own message comes back under the id this app gave it.
+      // Своё сообщение возвращается под id, который ему дало это приложение.
       ['msg-123-abc', 'me', 'sent', 'my reply'],
     ]);
     expect(DatabaseService.insertMessage).toHaveBeenCalledTimes(2);
-    // History is not "new": no unread badge, no notification.
+    // История не считается новой: ни счётчика непрочитанных, ни уведомления.
     expect(useChatStore.getState().chats[0].unreadCount).toBe(0);
     expect(display).not.toHaveBeenCalled();
     expect(await isHistorySynced(ME)).toBe(true);

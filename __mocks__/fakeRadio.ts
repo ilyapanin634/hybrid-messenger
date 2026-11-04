@@ -1,9 +1,9 @@
-// A shared, in-memory "air" for the BLE mocks. Tests can load several copies
-// of MeshService (jest.isolateModules) that talk to each other through it,
-// and inspect every byte that was "transmitted".
+// Общий «эфир» в памяти для BLE-моков. Тесты могут загрузить несколько копий
+// MeshService (jest.isolateModules), которые общаются через него, и проверить
+// каждый «переданный» байт.
 //
-// Each mock captures `radio.self` when it is loaded, so set it before
-// requiring a device's modules.
+// Каждый мок запоминает `radio.self` в момент загрузки, поэтому выставляй его
+// до require модулей очередного устройства.
 
 export type RadioWrite = { from: string; to: string; bytes: Uint8Array };
 export type RadioRead = { by: string; from: string; bytes: Uint8Array };
@@ -25,9 +25,9 @@ export type FakeRadio = {
   reads: RadioRead[];
   bluetoothState: string;
   mtu: number;
-  // Lets a test corrupt bytes in flight.
+  // Позволяет тесту портить байты на лету.
   tamper?: (bytes: Uint8Array) => Uint8Array;
-  // BleManager.onStateChange listeners (per phone); see setBluetoothState.
+  // Слушатели BleManager.onStateChange (по каждому телефону); см. setBluetoothState.
   stateListeners: Set<(state: string) => void>;
   reset: () => void;
 };
@@ -68,7 +68,7 @@ export const deviceFor = (id: string): FakeDevice => {
   return device;
 };
 
-/** Switches "Bluetooth" on or off for every phone and tells their listeners. */
+/** Включает или выключает «Bluetooth» у всех телефонов и оповещает их слушателей. */
 export const setBluetoothState = (state: 'PoweredOn' | 'PoweredOff') => {
   radio.bluetoothState = state;
   if (state === 'PoweredOff') {

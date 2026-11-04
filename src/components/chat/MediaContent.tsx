@@ -21,7 +21,7 @@ type MediaContentProps = {
 
 const THUMB_SIZE = 220;
 
-// A page with a label, drawn from Views like the other icons (no icon font).
+// Лист с подписью, собран из View, как и остальные иконки (шрифта иконок нет).
 function FileIcon({ label, color }: { label: string; color: string }) {
   return (
     <View style={[styles.fileIcon, { borderColor: color }]} testID="file-icon">

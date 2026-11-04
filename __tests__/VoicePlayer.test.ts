@@ -9,7 +9,7 @@ const player = AudioRecorderPlayer as unknown as Record<string, jest.Mock>;
 const A = 'file:///data/documents/media/a.m4a';
 const B = 'file:///data/documents/media/b.m4a';
 
-// The listeners are registered once, on the first play.
+// Слушатели регистрируются один раз, при первом воспроизведении.
 let onProgress: (meta: { currentPosition: number; duration: number }) => void;
 let onEnd: () => void;
 

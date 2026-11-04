@@ -22,7 +22,7 @@ const originalOS = Platform.OS;
 
 beforeEach(async () => {
   Platform.OS = 'ios';
-  // A test may leave a recording open: end it before setting the scene.
+  // Предыдущий тест мог оставить запись открытой: закрываем её перед подготовкой.
   await cancelRecording();
   jest.clearAllMocks();
   fsFiles.clear();

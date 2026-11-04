@@ -3,7 +3,6 @@ import { StyleSheet, Text, View } from 'react-native';
 import { useThemedStyles } from '../../theme/useTheme';
 import type { Palette } from '../../theme/colors';
 
-/** Centered day separator, e.g. "Today" or "October 12". */
 export default function DateChip({ label }: { label: string }) {
   const styles = useThemedStyles(createStyles);
   return (

@@ -17,7 +17,6 @@ const mallory = Wallet.createRandom();
 const contains = (haystack: Uint8Array, needle: Uint8Array) =>
   Buffer.from(haystack).includes(Buffer.from(needle));
 
-// Changes one byte to a different value.
 const corrupt = (bytes: Uint8Array, position: number) => {
   bytes[position] = (bytes[position] + 1) % 256;
 };
@@ -55,8 +54,8 @@ describe('session hello', () => {
   });
 
   it('never attributes a tampered hello to its real owner', () => {
-    // ECDSA recovery on a corrupted signature either fails or yields some
-    // unrelated address; either way the hello no longer proves Alice.
+    // Восстановление ECDSA по испорченной подписи либо падает, либо даёт
+    // какой-то посторонний адрес. В обоих случаях hello уже не доказывает, что это Alice.
     for (const position of [40, 70, HELLO_LENGTH - 2]) {
       const forged = aliceSession.hello.slice();
       corrupt(forged, position);
@@ -71,7 +70,7 @@ describe('session hello', () => {
   });
 
   it("can't claim someone else's ephemeral key", async () => {
-    // Mallory signs Bob's session key: the hello then proves Mallory, not Bob.
+    // Mallory подписывает сессионный ключ Bob: такой hello доказывает Mallory, а не Bob.
     const malloryWallet = new Wallet(mallory.privateKey);
     const signature = getBytes(
       await malloryWallet.signMessage(
@@ -144,7 +143,7 @@ describe('frames', () => {
     const mallorySession = await createSession(new Wallet(mallory.privateKey));
 
     expect(() => openFrame(mallorySession, frame)).toThrow();
-    // Alice herself can't open it as if she were Bob either.
+    // И сама Alice не может открыть его, притворившись Bob.
     expect(() => openFrame(aliceSession, frame)).toThrow();
   });
 
@@ -235,7 +234,7 @@ describe('chunking', () => {
 
     chunks.slice(0, -1).forEach(chunk => reassembler.push(chunk));
     now = 31_000;
-    reassembler.push(new Uint8Array(10)); // triggers cleanup
+    reassembler.push(new Uint8Array(10)); // запускает чистку устаревших кадров
 
     expect(reassembler.push(chunks.at(-1)!)).toBeNull();
   });

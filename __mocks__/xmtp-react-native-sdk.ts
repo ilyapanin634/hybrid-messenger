@@ -1,5 +1,5 @@
-// Minimal stand-in for the XMTP native SDK, which Jest cannot load. Tests
-// that exercise XMTP replace it with their own jest.mock().
+// Минимальная замена нативного XMTP SDK, который Jest не может загрузить.
+// Тесты, где XMTP важен, подменяют его своим jest.mock().
 export const Client = { create: jest.fn() };
 
 export class PublicIdentity {

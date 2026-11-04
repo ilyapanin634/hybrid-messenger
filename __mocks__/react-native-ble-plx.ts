@@ -1,4 +1,4 @@
-// Central-role mock of react-native-ble-plx on top of the fake radio.
+// Мок react-native-ble-plx в роли central поверх фейкового радио.
 import { Buffer } from 'buffer';
 import { radio } from './fakeRadio';
 

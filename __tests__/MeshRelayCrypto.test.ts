@@ -80,8 +80,8 @@ describe('envelopes', () => {
   });
 
   it('refuses an envelope addressed to someone else', async () => {
-    // Sealed for Bob's key, but the payload names Mallory: Bob must not accept
-    // a message that was not written for him.
+    // Запечатано на ключ Bob, но в payload адресат Mallory: Bob не должен принимать
+    // сообщение, написанное не ему.
     const envelope = await sealEnvelope(alice, bobKey(), {
       ...payload(),
       to: mallory.address,

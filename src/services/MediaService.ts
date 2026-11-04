@@ -11,17 +11,17 @@ import type { MediaKind } from '../store/useChatStore';
 export type MediaSource = 'photo' | 'video' | 'file';
 
 export type PickedMedia = {
-  // file:// path. Right after picking it may be a temporary copy; call
-  // persistMedia() before storing it on a message.
+  // Путь file://. Сразу после выбора это может быть временная копия:
+  // прежде чем привязывать к сообщению, вызовите persistMedia().
   uri: string;
   name: string;
   mime: string;
-  // Size in bytes.
+  // Байты.
   size: number;
   kind: MediaKind;
 };
 
-// Photos are scaled down when picked: XMTP carries small attachments inline.
+// Фото уменьшаются ещё при выборе: XMTP передаёт небольшие вложения прямо в сообщении.
 const PHOTO_MAX_SIDE = 1600;
 const PHOTO_QUALITY = 0.8;
 
@@ -40,7 +40,8 @@ export const kindFromMime = (mime: string): MediaKind => {
   return 'file';
 };
 
-// File names come from other apps: keep only a plain, short, visible name.
+// Имена файлов приходят из чужих приложений: оставляем только простое,
+// короткое и видимое имя.
 export const safeFileName = (name: string): string => {
   const cleaned = name
     .split(/[\\/]/)
@@ -119,7 +120,7 @@ const pickDocument = async (): Promise<PickedMedia | null> => {
   }
 };
 
-/** Opens the system picker. Resolves to null when the user cancels. */
+/** Открывает системный выбор файла. null, если пользователь отменил. */
 export const pickMedia = (source: MediaSource): Promise<PickedMedia | null> =>
   source === 'file' ? pickDocument() : pickFromGallery(source);
 
@@ -127,8 +128,8 @@ export const ensureMediaDir = (): Promise<void> =>
   FileSystem.makeDirectoryAsync(MEDIA_DIR, { intermediates: true });
 
 /**
- * Copies a picked file into the app's own storage, so the chat can still show
- * it after the picker's temporary copy is gone.
+ * Копирует выбранный файл в хранилище приложения, чтобы чат мог показывать
+ * его и после того, как временная копия от picker'а исчезнет.
  */
 export const persistMedia = async (
   media: PickedMedia,
@@ -140,7 +141,7 @@ export const persistMedia = async (
   return { ...media, uri: to, size: (await sizeOf(to)) || media.size };
 };
 
-/** Stores bytes received from a peer (base64) as a file in the media folder. */
+/** Сохраняет полученные от собеседника байты (base64) файлом в папке медиа. */
 export const saveBase64 = async (
   name: string,
   base64: string,
@@ -152,14 +153,14 @@ export const saveBase64 = async (
   return to;
 };
 
-/** Removes every stored attachment (used when signing out). */
+/** Удаляет все сохранённые вложения (при выходе из аккаунта). */
 export const clearAllMedia = (): Promise<void> =>
   FileSystem.deleteAsync(MEDIA_DIR, { idempotent: true });
 
 export const readBase64 = (uri: string): Promise<string> =>
   FileSystem.readAsStringAsync(uri, { encoding: 'base64' });
 
-/** Removes a stored attachment. Only touches files inside the media folder. */
+/** Трогает только файлы внутри папки медиа. */
 export const deleteMedia = async (uri: string): Promise<void> => {
   if (!uri.startsWith(MEDIA_DIR)) {
     return;

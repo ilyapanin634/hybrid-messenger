@@ -1,76 +1,42 @@
 import { ActionSheetIOS, Alert, Platform } from 'react-native';
 
-/**
- * Native menu for a message. iOS has a real action sheet; Android has no such
- * API, so it gets the closest native equivalent, an Alert with buttons.
- */
-export const showMessageMenu = (onDelete: () => void): void => {
-  if (Platform.OS === 'ios') {
-    ActionSheetIOS.showActionSheetWithOptions(
-      {
-        options: ['Delete', 'Cancel'],
-        destructiveButtonIndex: 0,
-        cancelButtonIndex: 1,
-      },
-      index => {
-        if (index === 0) {
-          onDelete();
-        }
-      },
-    );
-    return;
-  }
-  Alert.alert(
-    'Message',
-    undefined,
-    [
-      { text: 'Delete', style: 'destructive', onPress: onDelete },
-      { text: 'Cancel', style: 'cancel' },
-    ],
-    { cancelable: true },
-  );
-};
+export type AttachChoice = 'photo' | 'video' | 'file' | 'location';
 
-export type AttachChoice = 'photo' | 'video' | 'file';
-
-const ATTACH_LABELS: Record<AttachChoice, string> = {
+export const ATTACH_LABELS: Record<AttachChoice, string> = {
   photo: 'Фото',
   video: 'Видео',
   file: 'Файл',
+  location: 'Геолокация',
 };
-const ATTACH_ORDER: AttachChoice[] = ['photo', 'video', 'file'];
+export const ATTACH_ORDER: AttachChoice[] = [
+  'photo',
+  'video',
+  'file',
+  'location',
+];
 
-/** What to attach: Фото / Видео / Файл. */
+/**
+ * Что прикрепить (Фото / Видео / Файл / Геолокация) — нативный action sheet
+ * на iOS. Алерты Android показывают не больше трёх кнопок, поэтому на Android
+ * те же варианты рисуются во внутренней шторке (ChatScreen, MessageActionsSheet).
+ */
 export const showAttachMenu = (
   onChoose: (choice: AttachChoice) => void,
 ): void => {
-  if (Platform.OS === 'ios') {
-    ActionSheetIOS.showActionSheetWithOptions(
-      {
-        options: [...ATTACH_ORDER.map(key => ATTACH_LABELS[key]), 'Отмена'],
-        cancelButtonIndex: ATTACH_ORDER.length,
-      },
-      index => {
-        if (index < ATTACH_ORDER.length) {
-          onChoose(ATTACH_ORDER[index]);
-        }
-      },
-    );
-    return;
-  }
-  // Android alerts show at most three buttons: dismiss by tapping outside.
-  Alert.alert(
-    'Прикрепить',
-    undefined,
-    ATTACH_ORDER.map(key => ({
-      text: ATTACH_LABELS[key],
-      onPress: () => onChoose(key),
-    })),
-    { cancelable: true },
+  ActionSheetIOS.showActionSheetWithOptions(
+    {
+      options: [...ATTACH_ORDER.map(key => ATTACH_LABELS[key]), 'Отмена'],
+      cancelButtonIndex: ATTACH_ORDER.length,
+    },
+    index => {
+      if (index < ATTACH_ORDER.length) {
+        onChoose(ATTACH_ORDER[index]);
+      }
+    },
   );
 };
 
-/** Long-press menu of a chat in the list. */
+/** Меню чата в списке по долгому нажатию. */
 export const showChatMenu = (
   archived: boolean,
   onToggleArchive: () => void,

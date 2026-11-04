@@ -1,4 +1,4 @@
-// Mock of src/services/ble/peripheralEvents on top of the fake radio.
+// Мок src/services/ble/peripheralEvents поверх фейкового радио.
 import { deviceFor, radio } from './fakeRadio';
 
 export type PeripheralWrite = { characteristicUuid: string; value: string };

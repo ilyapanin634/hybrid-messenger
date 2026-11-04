@@ -1,4 +1,4 @@
-// Stand-in for react-native-haptic-feedback (a native module).
+// Замена react-native-haptic-feedback (нативный модуль).
 export const trigger = jest.fn();
 export const HapticFeedbackTypes = {
   impactLight: 'impactLight',

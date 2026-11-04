@@ -1,5 +1,5 @@
-// Stand-in for @react-native-community/blur: a plain View that keeps the
-// blur props, so tests can check them.
+// Замена @react-native-community/blur: обычный View, который сохраняет пропсы
+// размытия, чтобы тесты могли их проверить.
 import React from 'react';
 import { View, type ViewProps } from 'react-native';
 

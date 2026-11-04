@@ -24,29 +24,29 @@ import { readBase64 } from './MediaService';
 // потоком, и неизвестного размера ответ пришлось бы буферизовать целиком
 // (злой или сломанный шлюз мог бы забить память).
 //
-// Files too large for an inline XMTP attachment go through IPFS:
+// Порядок для файлов, которые не влезают во inline-вложение XMTP:
 //
-//   1. the file is encrypted on the phone (AES-256-GCM, a fresh random key
-//      per file);
-//   2. only the ciphertext is uploaded to an IPFS node (`add`);
-//   3. the CID and the key go to the peer inside the end-to-end encrypted
-//      XMTP message (IPFSFileCodec);
-//   4. the peer downloads the ciphertext from a public gateway by CID and
-//      decrypts it. A wrong or tampered file fails the GCM check.
+//   1. файл шифруется на телефоне (AES-256-GCM, новый случайный ключ на
+//      каждый файл);
+//   2. на IPFS-узел (`add`) загружается только шифротекст;
+//   3. CID и ключ уходят собеседнику внутри сквозь-шифрованного
+//      XMTP-сообщения (IPFSFileCodec);
+//   4. собеседник скачивает шифротекст с публичного шлюза по CID и
+//      расшифровывает. Чужой или испорченный файл не пройдёт проверку GCM.
 //
-// The IPFS node and the gateway only ever see ciphertext and the CID. They do
-// see the phone's IP address, which XMTP alone would not reveal.
+// Узел и шлюз видят только шифротекст и CID. Зато они видят IP-адрес
+// телефона, чего при одном XMTP не было бы.
 //
-//   data = nonce(12) | AES-256-GCM(file) incl. 16-byte tag
+//   data = nonce(12) | AES-256-GCM(file) вместе с 16-байтным тегом
 
-// Uploads need an IPFS node that accepts `add`. Infura's requires a project
-// key (see configureIPFS). Nothing is hardcoded here.
+// Для загрузки нужен IPFS-узел, принимающий `add`. Узлу Infura нужен ключ
+// проекта (см. configureIPFS). Здесь ничего не зашито.
 export const IPFS_API_URL = 'https://ipfs.infura.io:5001/api/v0';
-// Read-only public gateway, no key needed.
+// Публичный шлюз только для чтения, ключ не нужен.
 export const IPFS_GATEWAY_URL = 'https://dweb.link/ipfs';
 
-// The whole file is held in memory to encrypt it (as base64 and as bytes),
-// so keep it to something a phone handles comfortably.
+// Для шифрования файл целиком держится в памяти (и как base64, и как байты),
+// поэтому ограничиваем размером, с которым телефон справится спокойно.
 export const MAX_IPFS_FILE_BYTES = 10 * 1024 * 1024;
 
 const KEY_BYTES = 32;
@@ -58,8 +58,8 @@ const REQUEST_TIMEOUT_MS = 120_000;
 export type IPFSConfig = {
   apiUrl: string;
   gatewayUrl: string;
-  // Sent as the Authorization header to the upload node only (for example
-  // "Basic <base64 of projectId:secret>"). Kept in memory only.
+  // Уходит заголовком Authorization только на узел загрузки (например,
+  // "Basic <base64 от projectId:secret>"). Хранится только в памяти.
   authorization?: string;
 };
 
@@ -68,7 +68,9 @@ let config: IPFSConfig = {
   gatewayUrl: IPFS_GATEWAY_URL,
 };
 
-/** Points uploads and downloads at other endpoints. Both must be https. */
+/**
+ * Переключает загрузку и скачивание на другие адреса. Оба должны быть https.
+ */
 export const configureIPFS = (next: Partial<IPFSConfig>): void => {
   const merged = { ...config, ...next };
   if (
@@ -86,13 +88,13 @@ export const configureIPFS = (next: Partial<IPFSConfig>): void => {
 
 export type IPFSFileRef = {
   cid: string;
-  // 64 hex characters, no 0x. Travels only inside the XMTP message.
+  // 64 hex-символа без 0x. Передаётся только внутри XMTP-сообщения.
   key: string;
 };
 
-// CIDv0 (base58btc "Qm…") or CIDv1 in base32 ("b…", what `cid-version=1`
-// returns). Nothing else is accepted, so a CID can't smuggle a path or query
-// into the gateway URL.
+// CIDv0 (base58btc "Qm…") или CIDv1 в base32 ("b…", его отдаёт
+// `cid-version=1`). Больше ничего не принимаем, чтобы через CID нельзя было
+// протащить путь или query в URL шлюза.
 const CID_FORMAT = /^(Qm[1-9A-HJ-NP-Za-km-z]{44}|b[a-z2-7]{58,100})$/;
 const KEY_FORMAT = /^[0-9a-f]{64}$/;
 
@@ -102,7 +104,6 @@ export const isValidCid = (cid: unknown): cid is string =>
 export const isValidFileKey = (key: unknown): key is string =>
   typeof key === 'string' && KEY_FORMAT.test(key);
 
-/** Encrypts bytes with a fresh random key. */
 export const encryptBytes = (
   plaintext: Uint8Array,
 ): { data: Uint8Array; key: Uint8Array } => {
@@ -115,7 +116,7 @@ export const encryptBytes = (
   return { data, key };
 };
 
-/** Decrypts what encryptBytes made. Throws one generic error on any failure. */
+/** Расшифровывает результат encryptBytes. На любой сбой — одна общая ошибка. */
 export const decryptBytes = (data: Uint8Array, key: Uint8Array): Uint8Array => {
   try {
     if (key.length !== KEY_BYTES || data.length < ENCRYPTION_OVERHEAD) {
@@ -148,8 +149,8 @@ const tempUri = () =>
     .slice(2, 8)}.bin`;
 
 /**
- * Encrypts the file at `uri` and uploads only the ciphertext to the IPFS node.
- * Resolves to the CID and the key. The key is never sent to the node.
+ * Шифрует файл по `uri` и загружает на IPFS-узел только шифротекст.
+ * Возвращает CID и ключ. Ключ на узел не отправляется никогда.
  */
 export const uploadEncryptedFile = async (
   uri: string,
@@ -166,7 +167,7 @@ export const uploadEncryptedFile = async (
   }
   const { data, key } = encryptBytes(plaintext);
 
-  // React Native's fetch uploads files from a URI, not from memory.
+  // fetch в React Native загружает файлы по URI, а не из памяти.
   const temp = tempUri();
   await FileSystem.writeAsStringAsync(
     temp,
@@ -189,10 +190,10 @@ export const uploadEncryptedFile = async (
       { method: 'POST', body: form, headers },
     );
     if (!response.ok) {
-      // The status only: a response body could echo request details.
+      // Только статус: тело ответа может повторять детали запроса.
       throw new Error(`IPFS upload failed (HTTP ${response.status})`);
     }
-    // `add` answers with one JSON object per line; the file's is the last.
+    // `add` отвечает JSON-объектом на строку, наш файл — в последней.
     const lines = (await response.text()).trim().split('\n');
     const cid = (JSON.parse(lines[lines.length - 1]) as { Hash?: unknown })
       .Hash;
@@ -206,8 +207,9 @@ export const uploadEncryptedFile = async (
 };
 
 /**
- * Downloads a file by CID from the gateway, decrypts it and resolves to its
- * contents as base64. Refuses anything over `maxBytes` (plaintext size).
+ * Скачивает файл по CID со шлюза, расшифровывает и возвращает содержимое в
+ * base64. Отказывается от всего, что больше `maxBytes` (размер открытого
+ * текста).
  */
 export const downloadDecryptedFile = async (
   ref: IPFSFileRef,
@@ -223,9 +225,8 @@ export const downloadDecryptedFile = async (
   if (!response.ok) {
     throw new Error(`IPFS download failed (HTTP ${response.status})`);
   }
-  // React Native's fetch can't stream a body, so the size must be known
-  // before it is read: without content-length the response is refused
-  // instead of being buffered without a limit.
+  // fetch в React Native не читает тело потоком, поэтому размер нужно знать
+  // заранее: ответ без content-length отклоняем, а не буферизуем без предела.
   const lengthHeader = response.headers.get('content-length');
   const declared = lengthHeader === null ? NaN : Number(lengthHeader);
   if (!Number.isSafeInteger(declared) || declared < 0) {

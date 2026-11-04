@@ -1,14 +1,15 @@
 import { NativeEventEmitter, NativeModules } from 'react-native';
 
-// Incoming GATT writes from react-native-multi-ble-peripheral, read straight
-// from the native event. We don't use the library's Peripheral 'write' event:
-// on Android the native side sends `id` as a string while the JS compares it
-// to a number with ===, so that event never fires there. The field names also
-// differ by platform (Android: service/characteristic, iOS: serviceUUID/...).
+// Входящие GATT-записи от react-native-multi-ble-peripheral читаем напрямую
+// из нативного события. Событие 'write' у Peripheral из библиотеки не годится:
+// на Android нативная часть присылает `id` строкой, а JS сравнивает его с
+// числом через ===, поэтому там оно никогда не срабатывает. К тому же имена
+// полей зависят от платформы (Android: service/characteristic, iOS:
+// serviceUUID/...).
 
 export type PeripheralWrite = {
   characteristicUuid: string;
-  // Base64-encoded bytes.
+  // Байты в base64.
   value: string;
 };
 

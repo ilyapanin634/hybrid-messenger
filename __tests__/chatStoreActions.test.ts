@@ -9,7 +9,7 @@ const msg = (id: string, text: string, senderId = 'peer'): Message => ({
   timestamp: Number(id.replace(/\D/g, '')) || 1,
 });
 
-// Importing the store starts hydrate(); let it finish first.
+// Импорт стора запускает hydrate(); сначала дожидаемся его.
 beforeAll(() => new Promise(resolve => setImmediate(resolve)));
 
 let deleteSpy: jest.SpyInstance;
@@ -94,7 +94,7 @@ describe('leaving a chat', () => {
       status: 'sent',
     });
 
-    // Opening the chat read the 3 old ones; only the new message counts.
+    // При открытии чата 3 старых прочитаны; считается только новое сообщение.
     expect(unread('c1')).toBe(1);
   });
 

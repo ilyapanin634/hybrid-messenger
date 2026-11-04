@@ -4,9 +4,9 @@ import type { MessageStatus } from '../../store/useChatStore';
 import { useThemedStyles } from '../../theme/useTheme';
 import type { Palette } from '../../theme/colors';
 
-// Minimal delivery marks, drawn with plain Views so they look the same on
-// every device and need no icon library or font:
-// pending = clock, sent = one dot, read = two dots, failed = red "!".
+// Минимальные отметки доставки из обычных View, чтобы на любом устройстве
+// выглядели одинаково и не требовали библиотеки иконок или шрифта:
+// pending = часы, sent = одна точка, read = две точки, failed = красный "!".
 
 export const STATUS_DESCRIPTIONS: Record<MessageStatus, string> = {
   pending: 'Sending',
@@ -67,7 +67,7 @@ const DOT_SIZE = 5;
 const CLOCK_SIZE = 12;
 const CLOCK_BORDER = 1.2;
 const HAND = 1.2;
-// Center of the clock's inner area (inside the border).
+// Центр внутренней области часов (внутри рамки).
 const CENTER = (CLOCK_SIZE - 2 * CLOCK_BORDER) / 2;
 
 const createStyles = (c: Palette) =>
@@ -89,21 +89,21 @@ const createStyles = (c: Palette) =>
       backgroundColor: c.textSecondary,
       borderRadius: HAND / 2,
     },
-    // Points to 12.
+    // Стрелка на 12.
     hourHand: {
       width: HAND,
       height: CENTER - 1,
       left: CENTER - HAND / 2,
       top: 1,
     },
-    // Points to 3.
+    // Стрелка на 3.
     minuteHand: {
       height: HAND,
       width: CENTER - 1,
       top: CENTER - HAND / 2,
       left: CENTER,
     },
-    // Small and soft so it doesn't compete with the message text.
+    // Маленький и мягкий, чтобы не спорить с текстом сообщения.
     dot: {
       width: DOT_SIZE,
       height: DOT_SIZE,

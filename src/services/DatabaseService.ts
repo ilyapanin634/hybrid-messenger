@@ -1,6 +1,11 @@
 import { open, type DB } from '@op-engineering/op-sqlite';
 import { SAVED_CHAT_ID, SAVED_CHAT_NAME } from '../store/savedMessages';
 import { previewText } from '../store/messagePreview';
+import {
+  parseReactions,
+  serializeReactions,
+  type Reactions,
+} from '../store/reactions';
 import type {
   Chat,
   MediaKind,
@@ -35,6 +40,10 @@ import type {
 //     rowid неявно входит в каждый индекс SQLite, поэтому сортировка идёт
 //     прямо по индексу, без временной таблицы.
 //   • chats (updatedAt): список чатов «новые сверху».
+//   • chat_participants (chatId, address) — PRIMARY KEY: участники группы
+//     читаются по chatId (префикс ключа), повторная запись того же
+//     участника ничего не дублирует.
+//   • chats.groupId — без индекса: группу по id ищем в памяти стора.
 //   • relay_queue (createdAt): выборка живых записей и удаление
 //     просроченных по TTL.
 //   • mesh_peers.address — PRIMARY KEY: поиск ключа по адресу.
@@ -45,17 +54,17 @@ const DATABASE_NAME = 'hybridmessenger.db';
 
 export type RelayKind = 'own' | 'carried';
 
-/** One row of relay_queue (see init()). */
+/** Строка relay_queue (см. init()). */
 export type RelayEntry = {
   id: string;
   kind: RelayKind;
-  // routingTagHex() of the recipient.
+  // routingTagHex() получателя.
   tag: string;
-  // Lower-case recipient address; own entries only.
+  // Адрес получателя в нижнем регистре; только для own-записей.
   recipient: string | null;
-  // Own entries: JSON of { id, text, timestamp }. Carried: ''.
+  // own: JSON { id, text, timestamp }. carried: ''.
   payload: string;
-  // Base64 sealed envelope, once there is one.
+  // Запечатанный конверт в base64, когда он уже есть.
   envelope: string | null;
   hops: number;
   createdAt: number;
@@ -85,7 +94,7 @@ const addColumnIfMissing = async (
 };
 
 const MESSAGE_COLUMNS =
-  'id, chatId, text, senderId, timestamp, status, mediaUrl, mediaKind, mediaName, mediaMime, mediaSize';
+  'id, chatId, text, senderId, timestamp, status, mediaUrl, mediaKind, mediaName, mediaMime, mediaSize, reactions';
 
 const toMessage = (row: Record<string, unknown>): Message => ({
   id: String(row.id),
@@ -99,10 +108,11 @@ const toMessage = (row: Record<string, unknown>): Message => ({
   mediaName: row.mediaName ? String(row.mediaName) : undefined,
   mediaMime: row.mediaMime ? String(row.mediaMime) : undefined,
   mediaSize: row.mediaSize == null ? undefined : Number(row.mediaSize),
+  reactions: parseReactions(row.reactions),
 });
 
 const seedDatabase = async (database: DB): Promise<void> => {
-  // The Saved Messages chat always exists, so it doesn't count as history.
+  // «Избранное» есть всегда, поэтому за историю его не считаем.
   const result = await database.execute(
     'SELECT COUNT(*) AS count FROM chats WHERE id != ?;',
     [SAVED_CHAT_ID],
@@ -167,18 +177,16 @@ export const DatabaseService = {
     // Демо-чаты — только для совсем новой базы. Признак «новая» — нет
     // таблицы chats, а НЕ «нет чатов»: после выхода из аккаунта таблицы пусты,
     // но демо возвращаться не должны.
-    // Demo chats are for a brand-new database only. After sign-out the
-    // tables are empty but exist, and must stay empty.
     const existing = await database.execute(
       "SELECT name FROM sqlite_master WHERE type = 'table' AND name = 'chats';",
     );
     const isNewDatabase = existing.rows.length === 0;
 
-    // WAL: a write (an incoming message) no longer blocks reads (the chat
-    // list, a page of history) and each commit is one append instead of a
-    // rewrite of the rollback journal. With WAL, synchronous=NORMAL is still
-    // crash-safe for the database; only the last commits before a power loss
-    // can be lost, which the network re-delivers anyway.
+    // WAL: запись (входящее сообщение) не блокирует чтение (список чатов,
+    // страницу истории), а каждый коммит — одно дописывание в конец вместо
+    // перезаписи rollback-журнала. С WAL режим synchronous=NORMAL всё ещё
+    // не портит базу при падении; при отключении питания могут пропасть лишь
+    // последние коммиты, а их сеть всё равно доставит заново.
     await database.execute('PRAGMA journal_mode = WAL;');
     await database.execute('PRAGMA synchronous = NORMAL;');
 
@@ -210,7 +218,7 @@ export const DatabaseService = {
       );
     `);
 
-    // Databases created before these columns existed.
+    // Для баз, созданных до появления этих колонок.
     await addColumnIfMissing(database, 'chats', 'peerAddress', 'TEXT');
     await addColumnIfMissing(
       database,
@@ -231,12 +239,22 @@ export const DatabaseService = {
       ['mediaName', 'TEXT'],
       ['mediaMime', 'TEXT'],
       ['mediaSize', 'INTEGER'],
+      // JSON { reactor: emoji } (см. store/reactions.ts) или NULL.
+      ['reactions', 'TEXT'],
     ]) {
       await addColumnIfMissing(database, 'messages', column, definition);
     }
+    // id группы в XMTP; NULL для личного чата.
+    await addColumnIfMissing(database, 'chats', 'groupId', 'TEXT');
+    // Участники группы, кроме этого кошелька (адреса с контрольной суммой).
+    await database.execute(`
+      CREATE TABLE IF NOT EXISTS chat_participants (
+        chatId TEXT NOT NULL,
+        walletAddress TEXT NOT NULL,
+        PRIMARY KEY (chatId, walletAddress)
+      );
+    `);
 
-    // Message ids are the primary key (indexed); this serves the per-chat
-    // history query. chats are listed newest first.
     await database.execute(
       'CREATE INDEX IF NOT EXISTS messages_chatId_timestamp_idx ON messages (chatId, timestamp);',
     );
@@ -244,10 +262,10 @@ export const DatabaseService = {
       'CREATE INDEX IF NOT EXISTS chats_updatedAt_idx ON chats (updatedAt);',
     );
 
-    // Mesh store-and-forward (MeshService). `own` rows are this phone's
-    // messages waiting for their recipient (payload = the plain message,
-    // which is in `messages` anyway); `carried` rows are other people's
-    // sealed envelopes this phone carries (payload empty, envelope only).
+    // Store-and-forward для mesh (MeshService). Строки `own` — сообщения
+    // этого телефона, ждущие получателя (payload — открытое сообщение, оно и
+    // так лежит в `messages`); строки `carried` — чужие запечатанные
+    // конверты, которые несёт этот телефон (payload пуст, только envelope).
     await database.execute(`
       CREATE TABLE IF NOT EXISTS relay_queue (
         id TEXT PRIMARY KEY,
@@ -263,8 +281,9 @@ export const DatabaseService = {
     await database.execute(
       'CREATE INDEX IF NOT EXISTS relay_queue_createdAt_idx ON relay_queue (createdAt);',
     );
-    // Wallet public keys of peers met over Bluetooth (from their signed
-    // hello). Public data; needed to seal relayed messages for them.
+    // Публичные ключи кошельков тех, кого встречали по Bluetooth (из их
+    // подписанного hello). Данные публичные; нужны, чтобы запечатывать для
+    // них ретранслируемые сообщения.
     await database.execute(`
       CREATE TABLE IF NOT EXISTS mesh_peers (
         address TEXT PRIMARY KEY,
@@ -280,13 +299,14 @@ export const DatabaseService = {
     }
   },
 
-  /** Deletes every chat and message (sign-out). Keeps Saved Messages, empty. */
+  /** Стирает все чаты и сообщения при выходе; «Избранное» остаётся пустым. */
   reset: async (): Promise<void> => {
     const database = getDatabase();
-    // All or nothing: never a state with messages but no chats.
+    // Всё или ничего: не бывает состояния «сообщения есть, чатов нет».
     await database.transaction(async tx => {
       await tx.execute('DELETE FROM messages;');
       await tx.execute('DELETE FROM chats;');
+      await tx.execute('DELETE FROM chat_participants;');
       await tx.execute('DELETE FROM relay_queue;');
       await tx.execute('DELETE FROM mesh_peers;');
       await tx.execute(
@@ -299,17 +319,63 @@ export const DatabaseService = {
   createChat: async (chat: Chat): Promise<void> => {
     const database = getDatabase();
 
-    await database.execute(
-      'INSERT INTO chats (id, name, lastMessage, unreadCount, updatedAt, peerAddress) VALUES (?, ?, ?, ?, ?, ?);',
-      [
-        chat.id,
-        chat.name,
-        chat.lastMessage,
-        chat.unreadCount,
-        Date.now(),
-        chat.peerAddress ?? null,
-      ],
-    );
+    if (!chat.groupId) {
+      await database.execute(
+        'INSERT INTO chats (id, name, lastMessage, unreadCount, updatedAt, peerAddress) VALUES (?, ?, ?, ?, ?, ?);',
+        [
+          chat.id,
+          chat.name,
+          chat.lastMessage,
+          chat.unreadCount,
+          Date.now(),
+          chat.peerAddress ?? null,
+        ],
+      );
+      return;
+    }
+    // Группа и её участники вместе: группы без людей не бывает.
+    await database.transaction(async tx => {
+      await tx.execute(
+        'INSERT INTO chats (id, name, lastMessage, unreadCount, updatedAt, groupId) VALUES (?, ?, ?, ?, ?, ?);',
+        [
+          chat.id,
+          chat.name,
+          chat.lastMessage,
+          chat.unreadCount,
+          Date.now(),
+          chat.groupId ?? null,
+        ],
+      );
+      for (const address of chat.participants ?? []) {
+        await tx.execute(
+          'INSERT OR IGNORE INTO chat_participants (chatId, walletAddress) VALUES (?, ?);',
+          [chat.id, address],
+        );
+      }
+    });
+  },
+
+  /** Заменяет имя и состав группы (они поменялись в сети). */
+  updateGroupChat: async (
+    chatId: string,
+    name: string,
+    participants: string[],
+  ): Promise<void> => {
+    await getDatabase().transaction(async tx => {
+      await tx.execute('UPDATE chats SET name = ? WHERE id = ?;', [
+        name,
+        chatId,
+      ]);
+      await tx.execute('DELETE FROM chat_participants WHERE chatId = ?;', [
+        chatId,
+      ]);
+      for (const address of participants) {
+        await tx.execute(
+          'INSERT OR IGNORE INTO chat_participants (chatId, walletAddress) VALUES (?, ?);',
+          [chatId, address],
+        );
+      }
+    });
   },
 
   insertMessage: async (message: Message): Promise<void> => {
@@ -326,7 +392,7 @@ export const DatabaseService = {
     // ошибка логики дедупликации, и её лучше увидеть, чем молча затереть.
     await database.transaction(async tx => {
       await tx.execute(
-        'INSERT INTO messages (id, chatId, text, senderId, timestamp, status, mediaUrl, mediaKind, mediaName, mediaMime, mediaSize) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?);',
+        'INSERT INTO messages (id, chatId, text, senderId, timestamp, status, mediaUrl, mediaKind, mediaName, mediaMime, mediaSize, reactions) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?);',
         [
           message.id,
           chatId,
@@ -339,6 +405,7 @@ export const DatabaseService = {
           message.mediaName ?? null,
           message.mediaMime ?? null,
           message.mediaSize ?? null,
+          serializeReactions(message.reactions),
         ],
       );
 
@@ -372,12 +439,12 @@ export const DatabaseService = {
         messageId,
         chatId,
       ]);
-      // A deleted message of ours must not stay in the Bluetooth relay
-      // queue either (MeshService stores it as `own-<id>`).
+      // Удалённое своё сообщение не должно оставаться и в очереди
+      // ретрансляции по Bluetooth (MeshService хранит его как `own-<id>`).
       await tx.execute('DELETE FROM relay_queue WHERE id = ?;', [
         `own-${messageId}`,
       ]);
-      // The chat preview shows whatever message is now the latest.
+      // Превью чата — то сообщение, что теперь стало последним.
       await tx.execute('UPDATE chats SET lastMessage = ? WHERE id = ?;', [
         lastMessage,
         chatId,
@@ -404,6 +471,34 @@ export const DatabaseService = {
     ]);
   },
 
+  /** Сохраняет реакции сообщения (undefined — реакций нет). */
+  setMessageReactions: async (
+    messageId: string,
+    reactions: Reactions | undefined,
+  ): Promise<void> => {
+    await getDatabase().execute(
+      'UPDATE messages SET reactions = ? WHERE id = ?;',
+      [serializeReactions(reactions), messageId],
+    );
+  },
+
+  /**
+   * Чат и реакции сохранённого сообщения (оно может быть не загружено в
+   * память) или null, если такого сообщения нет.
+   */
+  getMessageReactions: async (
+    messageId: string,
+  ): Promise<{ chatId: string; reactions?: Reactions } | null> => {
+    const result = await getDatabase().execute(
+      'SELECT chatId, reactions FROM messages WHERE id = ? LIMIT 1;',
+      [messageId],
+    );
+    const row = result.rows[0];
+    return row
+      ? { chatId: String(row.chatId), reactions: parseReactions(row.reactions) }
+      : null;
+  },
+
   messageExists: async (messageId: string): Promise<boolean> => {
     const database = getDatabase();
     const result = await database.execute(
@@ -413,7 +508,7 @@ export const DatabaseService = {
     return result.rows.length > 0;
   },
 
-  /** The whole history of a chat, oldest first. Prefer the paginated one. */
+  /** Вся история чата, старые сначала. Лучше брать постраничную версию. */
   getMessagesForChat: async (chatId: string): Promise<Message[]> => {
     const database = getDatabase();
     const result = await database.execute(
@@ -424,10 +519,11 @@ export const DatabaseService = {
   },
 
   /**
-   * One page of a chat's history. `offset` counts messages from the newest
-   * one (0 = the latest `limit` messages, `limit` = the page before that).
-   * The page is returned oldest first, ready to be put in front of what is
-   * already loaded. A page shorter than `limit` means the history ended.
+   * Одна страница истории чата. `offset` отсчитывается от самого нового
+   * сообщения (0 — последние `limit` сообщений, `limit` — страница перед
+   * ними). Страница возвращается старыми вперёд, чтобы её можно было сразу
+   * поставить перед уже загруженным. Страница короче `limit` — история
+   * закончилась.
    */
   getMessagesForChatPaginated: async (
     chatId: string,
@@ -445,8 +541,6 @@ export const DatabaseService = {
     // сортировки: у сообщений с одинаковым timestamp (пачка из истории)
     // иначе порядок не определён, и страницы могли бы перекрываться или
     // терять сообщение на границе.
-    // rowid breaks ties between messages with the same timestamp, so pages
-    // never overlap or skip a message.
     const result = await database.execute(
       `SELECT ${MESSAGE_COLUMNS} FROM messages WHERE chatId = ? ORDER BY timestamp DESC, rowid DESC LIMIT ? OFFSET ?;`,
       [chatId, limit, offset],
@@ -454,9 +548,9 @@ export const DatabaseService = {
     return result.rows.map(toMessage).reverse();
   },
 
-  // --- Mesh store-and-forward -------------------------------------------
+  // --- Store-and-forward для mesh ----------------------------------------
 
-  /** Adds an entry; an entry with the same id is kept as it is. */
+  /** Добавляет запись; если запись с таким id уже есть, она не меняется. */
   enqueueRelay: async (entry: RelayEntry): Promise<void> => {
     await getDatabase().execute(
       'INSERT OR IGNORE INTO relay_queue (id, kind, tag, recipient, payload, envelope, hops, createdAt) VALUES (?, ?, ?, ?, ?, ?, ?, ?);',
@@ -473,7 +567,7 @@ export const DatabaseService = {
     );
   },
 
-  /** Entries created at or after `notBefore`, oldest first. */
+  /** Записи, созданные не раньше `notBefore`, старые сначала. */
   getRelayEntries: async (
     notBefore: number,
     limit: number,
@@ -505,7 +599,7 @@ export const DatabaseService = {
     await getDatabase().execute('DELETE FROM relay_queue WHERE id = ?;', [id]);
   },
 
-  /** Drops entries older than `before` (they have expired). */
+  /** Удаляет записи старше `before` (они просрочены). */
   purgeRelay: async (before: number): Promise<void> => {
     await getDatabase().execute(
       'DELETE FROM relay_queue WHERE createdAt < ?;',
@@ -544,16 +638,35 @@ export const DatabaseService = {
   getAllChats: async (): Promise<Chat[]> => {
     const database = getDatabase();
     const result = await database.execute(
-      'SELECT id, name, lastMessage, unreadCount, peerAddress, isArchived FROM chats ORDER BY updatedAt DESC;',
+      'SELECT id, name, lastMessage, unreadCount, peerAddress, isArchived, groupId FROM chats ORDER BY updatedAt DESC;',
     );
+    // Все участники одним запросом, а не по запросу на каждую группу.
+    const members = await database.execute(
+      'SELECT chatId, walletAddress FROM chat_participants ORDER BY rowid ASC;',
+    );
+    const byChat = new Map<string, string[]>();
+    for (const row of members.rows) {
+      const chatId = String(row.chatId);
+      byChat.set(chatId, [
+        ...(byChat.get(chatId) ?? []),
+        String(row.walletAddress),
+      ]);
+    }
 
-    return result.rows.map(row => ({
-      id: String(row.id),
-      name: String(row.name),
-      lastMessage: row.lastMessage === null ? '' : String(row.lastMessage),
-      unreadCount: Number(row.unreadCount ?? 0),
-      peerAddress: row.peerAddress ? String(row.peerAddress) : undefined,
-      isArchived: Number(row.isArchived ?? 0) === 1,
-    }));
+    return result.rows.map(row => {
+      const chat: Chat = {
+        id: String(row.id),
+        name: String(row.name),
+        lastMessage: row.lastMessage === null ? '' : String(row.lastMessage),
+        unreadCount: Number(row.unreadCount ?? 0),
+        peerAddress: row.peerAddress ? String(row.peerAddress) : undefined,
+        isArchived: Number(row.isArchived ?? 0) === 1,
+      };
+      if (row.groupId) {
+        chat.groupId = String(row.groupId);
+        chat.participants = byChat.get(chat.id) ?? [];
+      }
+      return chat;
+    });
   },
 };

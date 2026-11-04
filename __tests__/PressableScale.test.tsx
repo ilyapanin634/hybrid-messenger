@@ -57,7 +57,7 @@ it("still calls the caller's onPressIn and onPressOut", () => {
 
 it('keeps the caller style and adds the animated opacity/scale (at rest: none)', () => {
   const tree = render({ style: { marginLeft: 8 } });
-  // The animated pressable inside gets [caller style, animated style].
+  // Внутренний анимированный Pressable получает [стиль вызывающего, анимированный стиль].
   const inner = tree.root.findAll(
     node => node.props.testID === 'button' && Array.isArray(node.props.style),
   )[0];

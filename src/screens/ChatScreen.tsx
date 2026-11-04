@@ -25,15 +25,26 @@ import EmojiPicker, { type EmojiType } from 'rn-emoji-keyboard';
 import type { NativeStackScreenProps } from '@react-navigation/native-stack';
 import { useChatStore, type Message } from '../store/useChatStore';
 import * as MessengerService from '../MessengerService';
+import { reactToMessage } from '../MessengerReactions';
 import type { RootStackParamList } from '../navigation/types';
 import MessageBubble from '../components/chat/MessageBubble';
 import DateChip from '../components/chat/DateChip';
 import { EyeIcon } from '../components/chat/HeaderIcons';
 import {
+  ATTACH_LABELS,
+  ATTACH_ORDER,
   showAttachMenu,
-  showMessageMenu,
   type AttachChoice,
 } from '../components/chat/messageMenu';
+import MessageActionsSheet from '../components/chat/MessageActionsSheet';
+import GroupMembersSheet from '../components/chat/GroupMembersSheet';
+import { groupSize, membersLabel } from '../components/chat/groupLabels';
+import {
+  LocationPermissionError,
+  LocationUnavailableError,
+  encodeLocation,
+  getCurrentLocation,
+} from '../services/LocationService';
 import { deleteMedia, pickMedia } from '../services/MediaService';
 import { stopPlayback } from '../services/VoicePlayer';
 import {
@@ -49,7 +60,7 @@ import { hapticLight } from '../services/Haptics';
 import type { Palette } from '../theme/colors';
 import PressableScale from '../components/PressableScale';
 
-// Colors for the emoji picker's sheet, from the app palette.
+// Цвета шторки эмодзи-пикера из палитры приложения.
 const buildEmojiTheme = (c: Palette) => ({
   backdrop: c.overlay,
   knob: c.textSecondary,
@@ -72,19 +83,19 @@ const buildEmojiTheme = (c: Palette) => ({
 
 type ChatScreenProps = NativeStackScreenProps<RootStackParamList, 'Chat'>;
 
-// Auto-scroll on new content only while the user is near the bottom, so
-// reading history isn't interrupted by an incoming message.
+// Автопрокрутка на новый контент только пока пользователь у самого низа,
+// чтобы входящее сообщение не мешало читать историю.
 const NEAR_BOTTOM_PX = 120;
-// Comfortable touch targets: 44pt (iOS HIG) / 48dp (Material).
+// Удобные зоны нажатия: 44pt (iOS HIG) / 48dp (Material).
 const TOUCH_TARGET = Platform.OS === 'ios' ? 44 : 48;
-// The message field is taller than a button: it is the main thing here.
+// Поле ввода выше кнопки: это главное на экране.
 const INPUT_HEIGHT = 52;
-// Shared, so a chat without messages doesn't hand the selector a new array on
-// every store update.
+// Общий пустой массив, чтобы чат без сообщений не отдавал селектору новый
+// массив при каждом обновлении стора.
 const NO_MESSAGES: Message[] = [];
 
 const keyExtractor = (item: ChatItem) => item.key;
-// Date chips and bubbles are recycled separately (different layouts).
+// Чипы дат и пузыри переиспользуются раздельно (разная разметка).
 const getItemType = (item: ChatItem) => item.type;
 
 export default function ChatScreen({ navigation, route }: ChatScreenProps) {
@@ -93,8 +104,8 @@ export default function ChatScreen({ navigation, route }: ChatScreenProps) {
   const emojiTheme = useMemo(() => buildEmojiTheme(colors), [colors]);
   const chatId = route.params.chatId;
   const setCurrentChat = useChatStore(state => state.setCurrentChat);
-  // Select only this chat: a message in another chat must not re-render this
-  // screen.
+  // Выбираем только этот чат: сообщение в другом чате не должно перерисовывать
+  // этот экран.
   const chat = useChatStore(state =>
     state.chats.find(item => item.id === chatId),
   );
@@ -107,9 +118,9 @@ export default function ChatScreen({ navigation, route }: ChatScreenProps) {
   const setHiddenRead = useChatStore(state => state.setHiddenRead);
   const deleteMessage = useChatStore(state => state.deleteMessage);
   const [draft, setDraftState] = useState('');
-  // The draft as of right now. `draft` is the value of the last render, so two
-  // taps on Send within one frame would both read the same text and send it
-  // twice; this ref is cleared synchronously by the first tap.
+  // Черновик на текущий момент. `draft` — значение из последнего рендера, так что
+  // два тапа по «Отправить» в одном кадре прочитали бы один и тот же текст и
+  // отправили бы его дважды; этот ref первый тап очищает синхронно.
   const draftRef = useRef('');
   const setDraft = useCallback(
     (next: string | ((current: string) => string)) => {
@@ -121,19 +132,23 @@ export default function ChatScreen({ navigation, route }: ChatScreenProps) {
     },
     [],
   );
-  // A file is being picked or sent: a second tap must not open a second picker.
+  // Файл выбирается или отправляется: второй тап не должен открыть второй пикер.
   const attaching = useRef(false);
   const [emojiOpen, setEmojiOpen] = useState(false);
+  const [menuFor, setMenuFor] = useState<string | null>(null);
+  // Android: варианты вложения во внутренней шторке (см. showAttachMenu).
+  const [attachSheetOpen, setAttachSheetOpen] = useState(false);
+  const [membersOpen, setMembersOpen] = useState(false);
   const [recording, setRecording] = useState(false);
   const [recordMs, setRecordMs] = useState(0);
   const [keyboardVisible, setKeyboardVisible] = useState(false);
   const listRef = useRef<FlashListRef<ChatItem>>(null);
-  // The glass header floats over the list; the list keeps this much room so
-  // the oldest message can still scroll out from under it.
+  // Стеклянная шапка плавает над списком; список держит под неё столько места,
+  // чтобы самое старое сообщение всё равно можно было вывести из-под неё.
   const [headerHeight, setHeaderHeight] = useState(0);
   const nearBottom = useRef(true);
   const mounted = useRef(true);
-  // A recording is starting (permission prompt): ignore further taps.
+  // Запись стартует (запрос разрешения): остальные тапы игнорируем.
   const startingRecording = useRef(false);
 
   useEffect(() => {
@@ -145,12 +160,12 @@ export default function ChatScreen({ navigation, route }: ChatScreenProps) {
 
   useEffect(() => {
     setCurrentChat(chatId);
-    // No chat is open any more: incoming messages count as unread again.
+    // Открытого чата больше нет: входящие снова считаются непрочитанными.
     return () => setCurrentChat(null);
   }, [chatId, setCurrentChat]);
 
-  // The list is inverted (offset 0 is the newest message), so it gets the rows
-  // newest first and "the end" of the list is the oldest loaded message.
+  // Список перевёрнут (offset 0 — самое новое сообщение), поэтому строки идут от
+  // новых к старым, а «конец» списка — самое старое загруженное сообщение.
   const items = useMemo(() => buildChatItems(messages).reverse(), [messages]);
 
   const loadOlder = useCallback(() => {
@@ -164,8 +179,8 @@ export default function ChatScreen({ navigation, route }: ChatScreenProps) {
     }
   }, [chatId, hasMoreMessages, loadOlderMessages]);
 
-  // Messages already here when the chat opens, and ones that have been shown
-  // once, appear without animation.
+  // Сообщения, которые уже были при открытии чата, и уже показанные один раз
+  // появляются без анимации.
   const shownIds = useRef<Set<string> | null>(null);
   if (shownIds.current === null) {
     shownIds.current = new Set(messages.map(message => message.id));
@@ -175,7 +190,7 @@ export default function ChatScreen({ navigation, route }: ChatScreenProps) {
   }, []);
 
   const scrollToEnd = useCallback(() => {
-    // Inverted list: the latest message is at offset 0.
+    // Список перевёрнут: последнее сообщение на offset 0.
     listRef.current?.scrollToOffset({ offset: 0, animated: true });
   }, []);
 
@@ -185,7 +200,7 @@ export default function ChatScreen({ navigation, route }: ChatScreenProps) {
       Platform.OS === 'ios' ? 'keyboardWillShow' : 'keyboardDidShow',
       () => {
         setKeyboardVisible(true);
-        // Keep the latest message above the keyboard.
+        // Держим последнее сообщение над клавиатурой.
         nearBottom.current = true;
         clearTimeout(scrollTimer);
         scrollTimer = setTimeout(scrollToEnd, 50);
@@ -214,14 +229,33 @@ export default function ChatScreen({ navigation, route }: ChatScreenProps) {
     draftRef.current = '';
     setDraft('');
     hapticLight();
-    // Your own message always scrolls into view.
+    // Своё сообщение всегда прокручивается в зону видимости.
     nearBottom.current = true;
     MessengerService.sendMessage(chatId, text).catch(() => {
-      // Saving to SQLite failed, so nothing was shown or sent: give the text back.
+      // Запись в SQLite не удалась, значит ничего не показано и не отправлено: возвращаем текст.
       setDraft(current => current || text);
       console.warn('Failed to save message');
     });
   };
+
+  // Отправляет текущую позицию сообщением с геопозицией (`[LOCATION:lat:lon]`).
+  const shareLocation = useCallback(async () => {
+    try {
+      const coords = await getCurrentLocation();
+      nearBottom.current = true;
+      hapticLight();
+      await MessengerService.sendMessage(chatId, encodeLocation(coords));
+    } catch (error) {
+      // Пользователю показываем только наши собственные тексты ошибок.
+      Alert.alert(
+        'Геолокация не отправлена',
+        error instanceof LocationPermissionError ||
+          error instanceof LocationUnavailableError
+          ? error.message
+          : 'Не удалось отправить геолокацию',
+      );
+    }
+  }, [chatId]);
 
   const attach = useCallback(
     async (choice: AttachChoice) => {
@@ -229,6 +263,14 @@ export default function ChatScreen({ navigation, route }: ChatScreenProps) {
         return;
       }
       attaching.current = true;
+      if (choice === 'location') {
+        try {
+          await shareLocation();
+        } finally {
+          attaching.current = false;
+        }
+        return;
+      }
       try {
         const picked = await pickMedia(choice);
         if (!picked) {
@@ -238,7 +280,7 @@ export default function ChatScreen({ navigation, route }: ChatScreenProps) {
         hapticLight();
         await MessengerService.sendMediaMessage(chatId, picked);
       } catch (error) {
-        // Only MediaSendError text is written for the user: show nothing else.
+        // Пользователю показываем только текст MediaSendError, больше ничего.
         const message =
           error instanceof MessengerService.MediaSendError
             ? error.message
@@ -248,10 +290,30 @@ export default function ChatScreen({ navigation, route }: ChatScreenProps) {
         attaching.current = false;
       }
     },
-    [chatId],
+    [chatId, shareLocation],
   );
 
-  // Stops the recording and sends it as a media message. Safe to call twice.
+  const openAttachMenu = useCallback(() => {
+    if (Platform.OS === 'ios') {
+      showAttachMenu(attach);
+    } else {
+      setAttachSheetOpen(true);
+    }
+  }, [attach]);
+
+  const attachActions = useMemo(
+    () =>
+      ATTACH_ORDER.map(choice => ({
+        key: choice,
+        label: ATTACH_LABELS[choice],
+        onPress: () => {
+          attach(choice);
+        },
+      })),
+    [attach],
+  );
+
+  // Останавливает запись и отправляет её как медиасообщение. Повторный вызов безопасен.
   const finishRecording = useCallback(async () => {
     setRecording(false);
     setRecordMs(0);
@@ -272,7 +334,7 @@ export default function ChatScreen({ navigation, route }: ChatScreenProps) {
           : 'Не удалось отправить голосовое сообщение',
       );
     } finally {
-      // Sending made its own copy; the recording itself is not kept.
+      // При отправке сделана своя копия; саму запись не храним.
       if (voice) {
         deleteMedia(voice.uri).catch(() => {});
       }
@@ -296,7 +358,7 @@ export default function ChatScreen({ navigation, route }: ChatScreenProps) {
       }
     } catch (error) {
       if (!mounted.current) {
-        // The chat was closed while the microphone was starting.
+        // Чат закрыли, пока микрофон запускался.
         return;
       }
       Alert.alert(
@@ -310,7 +372,7 @@ export default function ChatScreen({ navigation, route }: ChatScreenProps) {
     }
   }, [recording, finishRecording]);
 
-  // Leaving the chat drops a recording in progress and stops playback.
+  // Уход из чата сбрасывает идущую запись и останавливает воспроизведение.
   useEffect(
     () => () => {
       cancelRecording().catch(() => {});
@@ -319,8 +381,8 @@ export default function ChatScreen({ navigation, route }: ChatScreenProps) {
     [],
   );
 
-  // So does sending the app to the background: the microphone must not stay
-  // open (or audio keep playing) while the user is somewhere else.
+  // То же при уходе приложения в фон: микрофон не должен оставаться открытым
+  // (а звук — играть), пока пользователь занят другим.
   useEffect(() => {
     const subscription = AppState.addEventListener('change', state => {
       if (state === 'background') {
@@ -337,18 +399,43 @@ export default function ChatScreen({ navigation, route }: ChatScreenProps) {
     setDraft(current => current + emoji.emoji);
   };
 
-  const confirmDelete = useCallback(
-    (messageId: string) => {
-      hapticLight();
-      showMessageMenu(() => {
-        deleteMessage(chatId, messageId).catch(() => {
-          console.warn('Failed to delete message');
-        });
+  const openMessageMenu = useCallback((messageId: string) => {
+    hapticLight();
+    setMenuFor(messageId);
+  }, []);
+
+  const react = useCallback(
+    (messageId: string, emoji: string) => {
+      reactToMessage(chatId, messageId, emoji).catch(() => {
+        console.warn('Failed to save a reaction');
       });
     },
-    [chatId, deleteMessage],
+    [chatId],
   );
 
+  const menuMessage = menuFor
+    ? messages.find(message => message.id === menuFor)
+    : undefined;
+  const messageActions = useMemo(
+    () =>
+      menuFor
+        ? [
+            {
+              key: 'delete',
+              label: 'Удалить',
+              destructive: true,
+              onPress: () => {
+                deleteMessage(chatId, menuFor).catch(() => {
+                  console.warn('Failed to delete message');
+                });
+              },
+            },
+          ]
+        : [],
+    [chatId, deleteMessage, menuFor],
+  );
+
+  const isGroup = Boolean(chat?.groupId);
   const peerAddress = chat?.peerAddress;
   const peerName = chat?.name ?? '?';
   const renderItem = useCallback(
@@ -362,10 +449,12 @@ export default function ChatScreen({ navigation, route }: ChatScreenProps) {
           peerName={peerName}
           animateIn={!shownIds.current?.has(item.message.id)}
           onShown={markShown}
-          onLongPress={confirmDelete}
+          onLongPress={openMessageMenu}
+          onReact={react}
+          isGroup={isGroup}
         />
       ),
-    [peerAddress, peerName, markShown, confirmDelete],
+    [peerAddress, peerName, markShown, openMessageMenu, react, isGroup],
   );
 
   const canSend = draft.trim().length > 0;
@@ -374,8 +463,8 @@ export default function ChatScreen({ navigation, route }: ChatScreenProps) {
     <SafeAreaView style={styles.container} edges={['left', 'right']}>
       <KeyboardAvoidingView
         style={styles.messages}
-        // Android runs edge-to-edge (gradle.properties), so the window is not
-        // resized for the keyboard there either: pad on both platforms.
+        // Android работает edge-to-edge (gradle.properties), поэтому окно там тоже не
+        // ужимается под клавиатуру: отступ делаем на обеих платформах.
         behavior="padding"
       >
         <FlashList
@@ -385,20 +474,20 @@ export default function ChatScreen({ navigation, route }: ChatScreenProps) {
           keyExtractor={keyExtractor}
           getItemType={getItemType}
           renderItem={renderItem}
-          // FlashList recycles bubble views and measures them itself (their
-          // heights vary: markdown, images, voice).
-          // Inverted: the footer sits above the oldest message, under the
-          // floating header.
+          // FlashList переиспользует пузыри и сам их измеряет (высота разная: markdown,
+          // картинки, голосовые).
+          // Список перевёрнут: футер оказывается над самым старым сообщением, под
+          // плавающей шапкой.
           ListFooterComponent={<View style={{ height: headerHeight }} />}
           contentContainerStyle={styles.list}
           style={styles.flatList}
           onScroll={onScroll}
           scrollEventThrottle={64}
-          // Reaching the oldest loaded message pulls the next 50 from SQLite.
+          // Дойдя до самого старого загруженного сообщения, подгружаем следующие 50 из SQLite.
           onEndReached={loadOlder}
           onEndReachedThreshold={0.5}
-          // Scrolls to the latest message when the chat opens and whenever a
-          // message is added while the user is at the bottom.
+          // Прокручивает к последнему сообщению при открытии чата и когда добавилось
+          // сообщение, пока пользователь внизу.
           onContentSizeChange={() => {
             if (nearBottom.current) {
               scrollToEnd();
@@ -409,7 +498,7 @@ export default function ChatScreen({ navigation, route }: ChatScreenProps) {
           testID="message-list"
         />
         <SafeAreaView
-          // The keyboard covers the home indicator: drop that inset meanwhile.
+          // Клавиатура закрывает home indicator: на это время убираем отступ под него.
           edges={
             keyboardVisible ? ['left', 'right'] : ['bottom', 'left', 'right']
           }
@@ -445,7 +534,7 @@ export default function ChatScreen({ navigation, route }: ChatScreenProps) {
           </PressableScale>
           <PressableScale
             style={styles.emojiButton}
-            onPress={() => showAttachMenu(attach)}
+            onPress={openAttachMenu}
             accessibilityRole="button"
             accessibilityLabel="Прикрепить файл"
             testID="attach-button"
@@ -480,7 +569,7 @@ export default function ChatScreen({ navigation, route }: ChatScreenProps) {
         onLayout={event => setHeaderHeight(event.nativeEvent.layout.height)}
         testID="chat-header"
       >
-        {/* Frosted glass: what scrolls under the header shows through. */}
+        {/* Матовое стекло: то, что прокручивается под шапкой, просвечивает. */}
         <BlurView
           style={StyleSheet.absoluteFill}
           blurType={isDark ? 'dark' : 'light'}
@@ -498,23 +587,42 @@ export default function ChatScreen({ navigation, route }: ChatScreenProps) {
           >
             <Text style={styles.backButtonText}>‹ Back</Text>
           </PressableScale>
-          <View style={styles.headerInfo}>
-            <Text style={styles.headerTitle} numberOfLines={1}>
-              {chat?.name ?? 'Chat'}
-            </Text>
-            <Text
-              style={[
-                styles.peerAddress,
-                !chat?.peerAddress && styles.peerAddressMissing,
-              ]}
-              numberOfLines={1}
-              ellipsizeMode="middle"
-              selectable
-              testID="peer-address"
+          {isGroup ? (
+            // Группа: название и число участников; по тапу — список участников.
+            <PressableScale
+              style={styles.headerInfo}
+              pressedScale={0.98}
+              onPress={() => setMembersOpen(true)}
+              accessibilityRole="button"
+              accessibilityLabel="Участники группы"
+              testID="group-header"
             >
-              {chat?.peerAddress ?? 'No XMTP address · local only'}
-            </Text>
-          </View>
+              <Text style={styles.headerTitle} numberOfLines={1}>
+                {chat?.name ?? 'Группа'}
+              </Text>
+              <Text style={styles.groupMembers} testID="group-members-count">
+                {membersLabel(groupSize(chat?.participants))}
+              </Text>
+            </PressableScale>
+          ) : (
+            <View style={styles.headerInfo}>
+              <Text style={styles.headerTitle} numberOfLines={1}>
+                {chat?.name ?? 'Chat'}
+              </Text>
+              <Text
+                style={[
+                  styles.peerAddress,
+                  !chat?.peerAddress && styles.peerAddressMissing,
+                ]}
+                numberOfLines={1}
+                ellipsizeMode="middle"
+                selectable
+                testID="peer-address"
+              >
+                {chat?.peerAddress ?? 'No XMTP address · local only'}
+              </Text>
+            </View>
+          )}
           <PressableScale
             style={[
               styles.headerButton,
@@ -534,6 +642,29 @@ export default function ChatScreen({ navigation, route }: ChatScreenProps) {
           </PressableScale>
         </View>
       </SafeAreaView>
+      <MessageActionsSheet
+        visible={menuFor !== null}
+        myReaction={menuMessage?.reactions?.me}
+        onReact={emoji => {
+          if (menuFor) {
+            react(menuFor, emoji);
+          }
+        }}
+        actions={messageActions}
+        onClose={() => setMenuFor(null)}
+      />
+      <MessageActionsSheet
+        visible={attachSheetOpen}
+        actions={attachActions}
+        onClose={() => setAttachSheetOpen(false)}
+      />
+      {isGroup ? (
+        <GroupMembersSheet
+          visible={membersOpen}
+          participants={chat?.participants ?? []}
+          onClose={() => setMembersOpen(false)}
+        />
+      ) : null}
       <EmojiPicker
         open={emojiOpen}
         onClose={() => setEmojiOpen(false)}
@@ -551,8 +682,8 @@ const createStyles = (c: Palette) =>
       flex: 1,
       backgroundColor: c.background,
     },
-    // Floats over the top of the list; the blur and the tint sit behind
-    // the header row.
+    // Плавает над верхом списка; размытие и подложка лежат под строкой
+    // шапки.
     headerGlass: {
       position: 'absolute',
       top: 0,
@@ -591,6 +722,11 @@ const createStyles = (c: Palette) =>
       fontSize: 12,
       color: c.primary,
       fontFamily: Platform.select({ ios: 'Menlo', default: 'monospace' }),
+      marginTop: 2,
+    },
+    groupMembers: {
+      fontSize: 13,
+      color: c.textSecondary,
       marginTop: 2,
     },
     peerAddressMissing: {
@@ -635,7 +771,7 @@ const createStyles = (c: Palette) =>
     flatList: {
       flex: 1,
     },
-    // The list is inverted, so top and bottom padding swap places on screen.
+    // Список перевёрнут, поэтому верхний и нижний отступы на экране меняются местами.
     list: {
       paddingHorizontal: 12,
       paddingTop: 12,
@@ -649,7 +785,7 @@ const createStyles = (c: Palette) =>
       paddingBottom: 10,
       backgroundColor: c.background,
     },
-    // A large, rounded field that floats slightly above the composer strip.
+    // Крупное скруглённое поле, чуть приподнятое над полосой ввода.
     input: {
       flex: 1,
       minHeight: INPUT_HEIGHT,
@@ -659,7 +795,7 @@ const createStyles = (c: Palette) =>
       backgroundColor: c.surface,
       borderRadius: INPUT_HEIGHT / 2,
       paddingHorizontal: 18,
-      // Centers a single line in the pill; multiline grows from here.
+      // Центрирует одну строку в «таблетке»; многострочный текст растёт отсюда.
       paddingTop: Platform.OS === 'ios' ? 15 : 12,
       paddingBottom: Platform.OS === 'ios' ? 15 : 12,
       fontSize: 17,

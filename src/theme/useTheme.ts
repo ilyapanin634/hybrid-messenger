@@ -6,9 +6,9 @@ import { resolvePalette, type Palette, type ThemeMode } from './colors';
 
 type ThemeState = {
   mode: ThemeMode;
-  /** Reads the saved mode. App.tsx awaits it before the first render. */
+  /** Читает сохранённый режим. App.tsx ждёт его до первого рендера. */
   hydrate: () => Promise<void>;
-  /** Applies the mode at once and saves it. */
+  /** Применяет режим сразу и сохраняет его. */
   setMode: (mode: ThemeMode) => Promise<void>;
 };
 
@@ -23,7 +23,7 @@ export const useThemeStore = create<ThemeState>(set => ({
   },
 }));
 
-/** The active palette plus the user's mode and a setter for it. */
+/** Активная палитра плюс выбранный режим и сеттер для него. */
 export function useTheme(): {
   colors: Palette;
   isDark: boolean;
@@ -38,13 +38,13 @@ export function useTheme(): {
 }
 
 /**
- * Styles that depend on the palette: `createStyles` is a module-level function
- * that calls `StyleSheet.create`, and the result is rebuilt only when the palette
- * changes.
+ * Стили, зависящие от палитры: `createStyles` — функция уровня модуля, которая
+ * вызывает `StyleSheet.create`; результат пересобирается только при смене
+ * палитры.
  */
 export function useThemedStyles<T>(createStyles: (colors: Palette) => T): T {
   const { colors } = useTheme();
-  // `createStyles` is a stable module-level function.
+  // `createStyles` — стабильная функция уровня модуля.
   // eslint-disable-next-line react-hooks/exhaustive-deps
   return useMemo(() => createStyles(colors), [colors]);
 }

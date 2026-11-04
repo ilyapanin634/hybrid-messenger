@@ -1,8 +1,8 @@
 import React from 'react';
 import { View } from 'react-native';
 
-// The real picker runs timers and animations that outlive a test. This stub
-// renders the picker's props so tests can open it and pick an emoji.
+// Настоящий пикер запускает таймеры и анимации, которые переживают тест. Эта
+// заглушка просто рендерит его пропсы, чтобы тест мог открыть пикер и выбрать эмодзи.
 type Props = {
   open: boolean;
   onClose: () => void;

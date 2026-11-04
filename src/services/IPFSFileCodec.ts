@@ -1,11 +1,10 @@
 import { Buffer } from 'buffer';
 import { isValidCid, isValidFileKey } from './IPFSService';
 
-// A file that lives on IPFS, encrypted (see IPFSService). The XMTP message
-// carries only the CID, the decryption key and what the chat needs to show
-// the file. XMTP itself encrypts the message end to end, so the key is only
-// readable by the two people in the conversation.
-// Clients that don't know this type show `fallback`, which has no key.
+// Зашифрованный файл в IPFS (см. IPFSService). В XMTP-сообщении едут только
+// CID, ключ расшифровки и то, что нужно чату для показа файла. Само сообщение
+// XMTP шифрует end-to-end, так что ключ видят только двое участников диалога.
+// Клиенты, не знающие этот тип, показывают `fallback`, а в нём ключа нет.
 
 export type IPFSFile = {
   cid: string;

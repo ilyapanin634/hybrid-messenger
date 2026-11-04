@@ -11,6 +11,7 @@ import {
 import ReactTestRenderer, { act } from 'react-test-renderer';
 import ChatScreen from '../src/screens/ChatScreen';
 import MessageBubble from '../src/components/chat/MessageBubble';
+import MessageActionsSheet from '../src/components/chat/MessageActionsSheet';
 import DateChip from '../src/components/chat/DateChip';
 import { formatTime } from '../src/components/chat/chatItems';
 import { useChatStore, type Message } from '../src/store/useChatStore';
@@ -38,7 +39,7 @@ jest.mock('../src/MessengerService', () => ({
 const PEER = '0xd8Da6BF26964Af9d7eeD9E10C3C4A5F7B0e1f1a3';
 const HOUR = 60 * 60 * 1000;
 const now = Date.now();
-// Fixed minutes into the current day, so the test holds right after midnight.
+// Фиксированные минуты от начала текущего дня, чтобы тест не падал сразу после полуночи.
 const startOfToday = new Date(now).setHours(0, 0, 0, 0);
 const today = (minute: number) => startOfToday + (60 - minute) * 60 * 1000;
 
@@ -122,11 +123,15 @@ const texts = (tree: ReactTestRenderer.ReactTestRenderer) =>
 const bubbles = (tree: ReactTestRenderer.ReactTestRenderer) =>
   tree.root.findAllByType(MessageBubble);
 
-// Importing the store starts hydrate(); let it finish first.
+// Меню сообщения по долгому нажатию (первый MessageActionsSheet).
+const actionsSheet = (tree: ReactTestRenderer.ReactTestRenderer) =>
+  tree.root.findAllByType(MessageActionsSheet)[0];
+
+// Импорт стора запускает hydrate(); сначала дожидаемся его.
 beforeAll(() => new Promise(resolve => setImmediate(resolve)));
 
 beforeEach(() => {
-  // Earlier restoreAllMocks() calls wipe the jest.fn that RN installs here.
+  // Предыдущие вызовы restoreAllMocks() стирают jest.fn, который RN ставит сюда.
   jest
     .spyOn(AppState, 'addEventListener')
     .mockReturnValue({ remove: jest.fn() } as never);
@@ -157,7 +162,7 @@ it('shows a date chip for each day', () => {
     .findAllByType(DateChip)
     .map(chip => chip.props.label);
   expect(labels).toHaveLength(2);
-  // The inverted list renders the newest rows first.
+  // Перевёрнутый список рендерит самые новые строки первыми.
   expect(labels[0]).toBe('Today');
 });
 
@@ -244,7 +249,7 @@ it("shows the peer's avatar once per group, on its last message", () => {
   const withAvatar = bubbles(tree)
     .filter(bubble => bubble.findAllByProps({ testID: 'avatar' }).length > 0)
     .map(bubble => bubble.props.item.key);
-  // "old" is alone on its day; "in1" + "in2" form one group.
+  // "old" один в своём дне; "in1" и "in2" образуют одну группу.
   expect(withAvatar).toEqual(['in2', 'old']);
   const letters = tree.root
     .findAllByProps({ testID: 'avatar' })
@@ -279,8 +284,8 @@ it('animates only messages that arrive while the chat is open', () => {
   expect(animated).toEqual(['new']);
 });
 
-// FlashList scrolls through its inner ScrollView: offset 0 of the inverted
-// list is the newest message.
+// FlashList прокручивает через свой внутренний ScrollView: смещение 0
+// перевёрнутого списка — самое новое сообщение.
 it('scrolls to the latest message when content grows', () => {
   const scrollToEnd = jest
     .spyOn(ScrollView.prototype, 'scrollTo')
@@ -307,7 +312,7 @@ it("doesn't yank the user down while they read history", () => {
   act(() => {
     list.props.onScroll({
       nativeEvent: {
-        // Inverted list: a large offset means scrolled up into history.
+        // Список перевёрнут: большое смещение значит, что пролистали вверх, в историю.
         contentOffset: { y: 800 },
         contentSize: { height: 2000 },
         layoutMeasurement: { height: 600 },
@@ -397,7 +402,7 @@ describe('markdown', () => {
   it('shows text around a spoiler and leaves lone || alone', () => {
     const bubble = renderText('a || b and ||c|| d');
     const spoilers = bubble.findAllByProps({ testID: 'spoiler' });
-    // The first pair of bars opens the spoiler: " b and ".
+    // Первая пара палочек открывает спойлер: " b and ".
     expect(spoilers.every(node => node.props.children === ' b and ')).toBe(
       true,
     );
@@ -424,64 +429,57 @@ describe('deleting a message', () => {
       tree.root.findByProps({ testID: `bubble-${id}` }).props.onLongPress();
     });
 
-  it('opens an ActionSheet on iOS and deletes on "Delete"', async () => {
-    Platform.OS = 'ios';
-    const sheet = jest
-      .spyOn(ActionSheetIOS, 'showActionSheetWithOptions')
-      .mockImplementation((_options, callback) => callback(0));
-    const remove = jest
-      .spyOn(DatabaseService, 'deleteMessage')
-      .mockResolvedValue(undefined);
-    const tree = renderChat();
+  it.each(['ios', 'android'])(
+    'opens the same in-app sheet on %s and deletes on «Удалить»',
+    async os => {
+      Platform.OS = os as typeof Platform.OS;
+      const remove = jest
+        .spyOn(DatabaseService, 'deleteMessage')
+        .mockResolvedValue(undefined);
+      const tree = renderChat();
 
-    longPress(tree, 'out2');
-    await act(async () => {});
+      longPress(tree, 'out2');
+      expect(actionsSheet(tree).props.visible).toBe(true);
+      await act(async () => {
+        tree.root.findByProps({ testID: 'action-delete' }).props.onPress();
+      });
 
-    expect(sheet).toHaveBeenCalledWith(
-      expect.objectContaining({ options: ['Delete', 'Cancel'] }),
-      expect.any(Function),
-    );
-    expect(remove).toHaveBeenCalledWith('c1', 'out2', 'Offline');
-    expect(useChatStore.getState().messages.c1.some(m => m.id === 'out2')).toBe(
-      false,
-    );
-    expect(tree.root.findAllByProps({ testID: 'message-out2' })).toHaveLength(
-      0,
-    );
-  });
+      expect(actionsSheet(tree).props.visible).toBe(false);
+      expect(remove).toHaveBeenCalledWith('c1', 'out2', 'Offline');
+      expect(
+        useChatStore.getState().messages.c1.some(m => m.id === 'out2'),
+      ).toBe(false);
+      expect(tree.root.findAllByProps({ testID: 'message-out2' })).toHaveLength(
+        0,
+      );
+    },
+  );
 
   it('deletes nothing when the sheet is cancelled', async () => {
-    Platform.OS = 'ios';
-    jest
-      .spyOn(ActionSheetIOS, 'showActionSheetWithOptions')
-      .mockImplementation((_options, callback) => callback(1));
     const remove = jest.spyOn(DatabaseService, 'deleteMessage');
     const tree = renderChat();
 
     longPress(tree, 'out2');
-    await act(async () => {});
+    await act(async () => {
+      tree.root.findByProps({ testID: 'action-cancel' }).props.onPress();
+    });
 
+    expect(actionsSheet(tree).props.visible).toBe(false);
     expect(remove).not.toHaveBeenCalled();
     expect(useChatStore.getState().messages.c1).toHaveLength(history.length);
   });
 
-  it('uses an Alert with a Delete button on Android', async () => {
-    Platform.OS = 'android';
-    const alert = jest.spyOn(Alert, 'alert').mockImplementation(() => {});
-    const remove = jest
-      .spyOn(DatabaseService, 'deleteMessage')
-      .mockResolvedValue(undefined);
+  it('closes when the dimmed area is tapped', () => {
     const tree = renderChat();
 
     longPress(tree, 'in1');
-    const buttons = alert.mock.calls[0][2] ?? [];
-    const del = buttons.find(button => button.text === 'Delete');
-    expect(del?.style).toBe('destructive');
-    await act(async () => {
-      del?.onPress?.();
+    act(() => {
+      tree.root
+        .findByProps({ testID: 'message-actions-backdrop' })
+        .props.onPress();
     });
 
-    expect(remove).toHaveBeenCalledWith('c1', 'in1', 'Offline');
+    expect(actionsSheet(tree).props.visible).toBe(false);
   });
 });
 
@@ -509,8 +507,8 @@ describe('hidden mode button', () => {
       tree.root.findByProps({ testID: 'hidden-mode-button' });
     expect(button().props.accessibilityState).toEqual({ checked: false });
 
-    // The chat was already opened (and read) by renderChat: turn the mode on,
-    // let an unread message arrive, and it must stay unread.
+    // renderChat уже открыл (и прочитал) чат: включаем режим, получаем
+    // новое сообщение — оно должно остаться непрочитанным.
     act(() => button().props.onPress());
     expect(useChatStore.getState().hiddenRead).toBe(true);
     expect(button().props.accessibilityState).toEqual({ checked: true });
@@ -588,7 +586,7 @@ describe('attachments', () => {
       tree.root.findByProps({ testID: 'attach-button' }).props.onPress(),
     );
 
-  it('offers Фото / Видео / Файл in an ActionSheet on iOS', async () => {
+  it('offers Фото / Видео / Файл / Геолокация in an ActionSheet on iOS', async () => {
     Platform.OS = 'ios';
     const sheet = jest
       .spyOn(ActionSheetIOS, 'showActionSheetWithOptions')
@@ -600,8 +598,8 @@ describe('attachments', () => {
 
     expect(sheet).toHaveBeenCalledWith(
       expect.objectContaining({
-        options: ['Фото', 'Видео', 'Файл', 'Отмена'],
-        cancelButtonIndex: 3,
+        options: ['Фото', 'Видео', 'Файл', 'Геолокация', 'Отмена'],
+        cancelButtonIndex: 4,
       }),
       expect.any(Function),
     );
@@ -612,21 +610,22 @@ describe('attachments', () => {
     );
   });
 
-  it('offers the same three choices in an Alert on Android', async () => {
+  it('offers the same four choices in an in-app sheet on Android', async () => {
     Platform.OS = 'android';
     const alert = jest.spyOn(Alert, 'alert').mockImplementation(() => {});
     (MediaService.pickMedia as jest.Mock).mockResolvedValue(picked);
     const tree = renderChat();
 
     openMenu(tree);
-    const buttons = alert.mock.calls[0][2] ?? [];
-    expect(buttons.map(button => button.text)).toEqual([
-      'Фото',
-      'Видео',
-      'Файл',
-    ]);
+    // В Alert на Android максимум три кнопки, поэтому Alert больше не используется.
+    expect(alert).not.toHaveBeenCalled();
+    const sheet = tree.root.findAllByType(MessageActionsSheet)[1];
+    expect(sheet.props.visible).toBe(true);
+    expect(
+      sheet.props.actions.map((action: { label: string }) => action.label),
+    ).toEqual(['Фото', 'Видео', 'Файл', 'Геолокация']);
     await act(async () => {
-      buttons[0].onPress?.();
+      tree.root.findByProps({ testID: 'action-photo' }).props.onPress();
     });
 
     expect(MediaService.pickMedia).toHaveBeenCalledWith('photo');
@@ -753,8 +752,6 @@ describe('media in bubbles', () => {
   });
 
   it('marks a video and still deletes with a long press', async () => {
-    Platform.OS = 'android';
-    const alert = jest.spyOn(Alert, 'alert').mockImplementation(() => {});
     const bubble = renderWith({
       mediaUrl: 'file:///data/documents/media/1-clip.mp4',
       mediaKind: 'video',
@@ -768,9 +765,7 @@ describe('media in bubbles', () => {
     act(() =>
       bubble.findByProps({ testID: 'bubble-media' }).props.onLongPress(),
     );
-    expect(alert).toHaveBeenCalled();
-    Platform.OS = 'ios';
-    jest.restoreAllMocks();
+    expect(actionsSheet(mounted[mounted.length - 1]).props.visible).toBe(true);
   });
 
   it('shows a caption under the media', () => {
@@ -854,7 +849,7 @@ describe('voice messages', () => {
 
     expect(stopMock).toHaveBeenCalledTimes(1);
     expect(send).toHaveBeenCalledWith('c1', voice);
-    // The temporary recording is removed once sending has made its own copy.
+    // Временная запись удаляется, когда отправка уже сделала свою копию.
     expect(remove).toHaveBeenCalledWith(voice.uri);
     expect(mic(tree).props.accessibilityState).toEqual({ selected: false });
   });
@@ -1071,16 +1066,15 @@ describe('voice messages', () => {
     });
 
     it('can still be deleted with a long press on the play button', () => {
-      Platform.OS = 'android';
-      const alert = jest.spyOn(Alert, 'alert').mockImplementation(() => {});
       const bubble = renderVoice();
 
       act(() =>
         bubble.findByProps({ testID: 'voice-toggle' }).props.onLongPress(),
       );
 
-      expect(alert).toHaveBeenCalled();
-      Platform.OS = 'ios';
+      expect(actionsSheet(mounted[mounted.length - 1]).props.visible).toBe(
+        true,
+      );
     });
   });
 });
@@ -1140,7 +1134,7 @@ describe('feel: haptics, glass header, list and input', () => {
     expect(blur.props.blurType).toBe('light');
     expect(blur.props.blurAmount).toBeGreaterThan(0);
     const header = tree.root.findByProps({ testID: 'chat-header' });
-    // Floats over the list (absolute) with a translucent tint.
+    // Висит поверх списка (absolute) с полупрозрачной подложкой.
     const style = StyleSheet.flatten(header.props.style);
     expect(style.position).toBe('absolute');
     expect(String(style.backgroundColor)).toMatch(/^rgba\(/);
@@ -1193,7 +1187,7 @@ describe('double taps (audit)', () => {
         .props.onChangeText('Hello');
     });
 
-    // Both presses run before React re-renders with the cleared draft.
+    // Оба нажатия срабатывают до того, как React перерисует экран с очищенным черновиком.
     act(() => {
       const send = tree.root.findByProps({ testID: 'send-button' }).props
         .onPress;
@@ -1217,7 +1211,7 @@ describe('double taps (audit)', () => {
     jest
       .spyOn(ActionSheetIOS, 'showActionSheetWithOptions')
       .mockImplementation((_options, callback) => {
-        // Keep the handler: the test calls it twice.
+        // Сохраняем обработчик: тест вызывает его дважды.
         attach = () => Promise.resolve(callback(2));
       });
     const tree = renderChat();

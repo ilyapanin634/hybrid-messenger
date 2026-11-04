@@ -39,9 +39,13 @@ import { subscribeToWrites } from './ble/peripheralEvents';
 // (сканировать и подключаться), а телефон-получатель должен быть
 // «периферией» (рекламировать себя и принимать запись). Поэтому каждый
 // телефон держит ОБЕ роли сразу, через две библиотеки:
-//   • react-native-multi-ble-peripheral — периферия (у неё есть баги, см.
-//     раздел «BLE library quirks» в CLAUDE.md и ble/peripheralEvents.ts);
-//   • react-native-ble-plx — центральная роль.
+//   • react-native-multi-ble-peripheral — периферия: рекламирует
+//     SERVICE_UUID, отдаёт подписанный hello сеанса и принимает
+//     зашифрованные кадры на INBOX (у библиотеки есть баги, см.
+//     ARCHITECTURE.md и ble/peripheralEvents.ts);
+//   • react-native-ble-plx — центральная роль: сканирует SERVICE_UUID,
+//     читает hello каждого устройства, чтобы узнать, чей это кошелёк, и
+//     пишет зашифрованный кадр в INBOX получателя.
 //
 // Почему hello из пяти характеристик по 20 байт: при минимальном MTU (23)
 // в один пакет влезает 20 байт полезных данных, а «длинное» чтение со
@@ -71,22 +75,10 @@ import { subscribeToWrites } from './ble/peripheralEvents';
 // (MeshRelayCrypto), а не сеансовым ключом (тот живёт только пока у
 // получателя открыто приложение).
 //
-// Offline transport between nearby phones running this app.
-//
-// Every phone is both:
-// - a peripheral (react-native-multi-ble-peripheral): advertises SERVICE_UUID,
-//   serves its signed session hello and accepts encrypted frames on INBOX;
-// - a central (react-native-ble-plx): scans for SERVICE_UUID, reads each
-//   device's hello to learn which wallet it belongs to, and writes the
-//   encrypted frame to the recipient's INBOX.
-//
-// Only ciphertext, public keys and signatures go over the air (MeshCrypto).
-// Works while the app is in the foreground; there is no background mode yet.
+// В эфир уходят только шифротекст, публичные ключи и подписи (MeshCrypto).
 
 export const SERVICE_UUID = 'aff08787-3615-4d11-8555-bfc7b4fdaa89';
-// The 99-byte hello is split over five characteristics of at most 20 bytes,
-// so every read fits in one packet even at the minimum MTU (23). The peripheral
-// library mishandles long (offset) reads on Android.
+// Hello в 99 байт разложен на пять характеристик (см. выше, почему).
 export const HELLO_UUIDS = [
   '287fc10a-b835-41fa-a8d8-ffd19dec35a8',
   'e84fd43d-a15a-41d2-bd19-0467342ef824',
@@ -95,31 +87,30 @@ export const HELLO_UUIDS = [
   'c389ae7f-27f1-47b0-bba0-8eab203db9c9',
 ];
 export const INBOX_UUID = '5220934f-26cd-4f71-b23b-094cddbae966';
-// Store-and-forward: sealed envelopes handed to (or delivered by) a courier.
+// Store-and-forward: запечатанные конверты, которые передают курьеру (или
+// которые курьер доставляет).
 export const RELAY_UUID = '9b1c6a52-4f0e-4d8a-9e57-3c1f0d2b7a64';
 const HELLO_PART_BYTES = 20;
 
-// Relaying (see MeshRelayCrypto). An entry lives this long on any phone.
-// 48 часов: достаточно, чтобы курьер встретил адресата в обычной жизни
-// (дорога на работу и обратно), но не настолько долго, чтобы телефоны
+// Ретрансляция (см. MeshRelayCrypto). Столько запись живёт на каждом
+// телефоне. 48 часов: достаточно, чтобы курьер встретил адресата в обычной
+// жизни (дорога на работу и обратно), но не настолько долго, чтобы телефоны
 // таскали чужой мусор неделями.
 export const RELAY_TTL_MS = 48 * 60 * 60 * 1000;
-// Envelopes of other people this phone agrees to carry at once.
-// Потолок чужих конвертов: каждый до ~3.5 КБ, итого ≤ ~1 МБ на диске.
-// Без потолка любой телефон рядом мог бы забить нам память.
+// Потолок чужих конвертов, которые телефон согласен нести одновременно:
+// каждый до ~3.5 КБ, итого ≤ ~1 МБ на диске. Без потолка любой телефон
+// рядом мог бы забить нам память.
 export const MAX_CARRIED_ENTRIES = 200;
-// Envelopes handed to one courier per connection.
 // Сколько конвертов отдаём одному курьеру за подключение: BLE медленный
 // (килобайты в секунду), а соединение держится секунды.
 const RELAY_BATCH = 20;
 const RELAY_READ_LIMIT = 200;
-// While the app is open and the queue is not empty, look for phones to
-// exchange with this often. Each sweep is one short scan.
-// Раз в 5 минут и только при непустой очереди: сканирование расходует
+// Пока приложение открыто, раз в 5 минут ищем телефоны для обмена, одним
+// коротким сканом и только при непустой очереди: сканирование расходует
 // батарею, а встречи людей длятся минуты, не секунды.
 export const RELAY_SWEEP_INTERVAL_MS = 5 * 60 * 1000;
 const SWEEP_SCAN_MS = 8_000;
-// A relayed message signed this far in the future is refused.
+// Ретранслированное сообщение, подписанное настолько «в будущем», отклоняем.
 const MAX_CLOCK_SKEW_MS = 10 * 60 * 1000;
 
 // 15 с скана при отправке: телефон рядом обычно находится за 1–5 с, а
@@ -148,9 +139,9 @@ export type OutgoingMeshMessage = {
   timestamp: number;
 };
 
-// delivered: written to the recipient's phone.
-// queued: the recipient is not nearby; kept in relay_queue and passed on
-//         when they (or a phone that can carry it) come into range.
+// delivered: записано на телефон получателя.
+// queued: получателя рядом нет; лежит в relay_queue и уйдёт, когда в зоне
+//         окажется он сам (или телефон, который может его понести).
 export type MeshSendResult = 'delivered' | 'queued';
 
 export class RecipientNotNearbyError extends Error {
@@ -189,7 +180,7 @@ const getManager = (): BleManager => {
 
 const ensurePermissions = async (): Promise<void> => {
   if (Platform.OS !== 'android') {
-    // iOS asks for Bluetooth access itself, using Info.plist's description.
+    // iOS сама спрашивает доступ к Bluetooth по описанию из Info.plist.
     return;
   }
   const { PERMISSIONS, RESULTS } = PermissionsAndroid;
@@ -200,7 +191,7 @@ const ensurePermissions = async (): Promise<void> => {
           PERMISSIONS.BLUETOOTH_CONNECT,
           PERMISSIONS.BLUETOOTH_ADVERTISE,
         ]
-      : // Android 11 and older require location access to scan for BLE.
+      : // Android 11 и ниже требует доступ к геолокации для BLE-скана.
         [PERMISSIONS.ACCESS_FINE_LOCATION];
   const result = await PermissionsAndroid.requestMultiple(needed);
   if (!needed.every(permission => result[permission] === RESULTS.GRANTED)) {
@@ -227,25 +218,20 @@ const waitUntilReady = (device: Peripheral): Promise<void> =>
   });
 
 let starting: Promise<void> | null = null;
-// Bumped by stop(), so a start that is still awaiting permissions or the
-// radio notices it was cancelled and does not begin advertising afterwards.
+// stop() увеличивает счётчик, и старт, который ещё ждёт разрешений или
+// радио, видит, что его отменили, и не начинает рекламу после этого.
 let epoch = 0;
 
-/**
- * Makes this phone visible to nearby users and starts accepting encrypted
- * messages. Safe to call more than once: calls while a start is in progress
- * share it.
- */
-// What start() was last asked for, until stop(). Lets the phone become
-// visible again by itself when Bluetooth is switched back on.
+// Что последним просили у start(), до вызова stop(). Нужно, чтобы телефон
+// сам снова стал видимым, когда Bluetooth включат обратно.
 let wantedHandler: ((message: IncomingMeshMessage) => void) | null = null;
 let stateSubscription: { remove: () => void } | null = null;
 
 /**
- * Follows the Bluetooth switch. Off: the peripheral is dead (no advertising,
- * writes fail), so it is torn down; otherwise `peripheral` would stay set and
- * start() would treat the phone as visible forever. On again: if the app
- * still wants the mesh, it starts advertising again.
+ * Следит за переключателем Bluetooth. Выключили — периферия мертва (рекламы
+ * нет, записи падают), её разбираем; иначе `peripheral` остался бы
+ * заполненным и start() вечно считал бы телефон видимым. Включили — если
+ * mesh приложению ещё нужен, реклама запускается снова.
  */
 const watchBluetoothState = () => {
   if (stateSubscription) {
@@ -266,6 +252,10 @@ const watchBluetoothState = () => {
   }, false);
 };
 
+/**
+ * Делает телефон видимым для людей рядом и начинает принимать зашифрованные
+ * сообщения. Можно звать повторно: вызовы во время старта делят его.
+ */
 export const start = (
   onMessage: (message: IncomingMeshMessage) => void,
 ): Promise<void> => {
@@ -316,8 +306,8 @@ const startPeripheral = async (
     await device.addCharacteristic(
       SERVICE_UUID,
       INBOX_UUID,
-      // Without response: the iOS side of the library never answers write
-      // requests, so writes that wait for a response would time out.
+      // Без ответа: iOS-часть библиотеки никогда не отвечает на запись с
+      // подтверждением, и такие записи висели бы до таймаута.
       Property.WRITE_NO_RESPONSE,
       Permission.WRITEABLE,
     );
@@ -335,7 +325,7 @@ const startPeripheral = async (
         const relayFrame = relayReassembler.push(fromBase64(write.value));
         if (relayFrame) {
           receiveRelayFrameInOrder(relayFrame, onMessage).catch(() => {
-            // Forged, corrupt, or the queue is unavailable. Never log bytes.
+            // Подделка, мусор или очередь недоступна. Байты не логируем.
             console.warn('Dropped an invalid relay frame');
           });
         }
@@ -357,18 +347,18 @@ const startPeripheral = async (
           timestamp: payload.timestamp,
         });
       } catch {
-        // Corrupt, forged or not for us. Never log the bytes.
+        // Мусор, подделка или не нам. Байты не логируем.
         console.warn('Dropped an invalid mesh frame');
       }
     });
 
     if (startedAt !== epoch) {
-      // stop() ran meanwhile and already tore this device down.
+      // Тем временем отработал stop() и уже разобрал это устройство.
       return;
     }
     await device.startAdvertising({
       connectable: true,
-      // The device name would identify the phone to anyone nearby.
+      // По имени устройства телефон опознал бы любой рядом.
       includeDeviceName: false,
       mode: AdvertiseMode.BALANCED,
     });
@@ -379,15 +369,15 @@ const startPeripheral = async (
     scheduleSweep();
   } catch (error) {
     if (startedAt === epoch) {
-      // A failed start keeps `wantedHandler`, so switching Bluetooth on later
-      // (a common cause: it was off) still brings the mesh up.
+      // Неудачный старт оставляет `wantedHandler`: если Bluetooth включат
+      // позже (частая причина сбоя — он был выключен), mesh всё же поднимется.
       await teardown();
     }
     throw error;
   }
 };
 
-/** Stops advertising and receiving, and stops following the Bluetooth switch. */
+/** Останавливает рекламу и приём, перестаёт следить за Bluetooth. */
 export const stop = async (): Promise<void> => {
   wantedHandler = null;
   stateSubscription?.remove();
@@ -401,9 +391,9 @@ const teardown = async (): Promise<void> => {
     clearTimeout(sweepTimer);
     sweepTimer = null;
   }
-  // A start that was cancelled must not be handed to the next caller.
+  // Отменённый старт не должен достаться следующему вызову.
   starting = null;
-  // A restart signs a fresh session (the wallet may have changed).
+  // При перезапуске подписываем новый сеанс (кошелёк мог смениться).
   session = null;
   stopListening?.();
   stopListening = null;
@@ -436,15 +426,15 @@ const probe = async (ble: BleManager, deviceId: string): Promise<Peer> => {
       throw new Error('Incomplete hello');
     }
     const hello = parseHello(bytes);
-    // Remember the peer's wallet key, so messages for them can later be
-    // sealed and handed to couriers. Best effort.
+    // Запоминаем ключ кошелька собеседника, чтобы потом запечатывать для него
+    // сообщения и отдавать курьерам. Без гарантий.
     try {
       const walletKey = recoverWalletPublicKey(bytes);
       DatabaseService.savePeerKey(hello.address, hexOf(walletKey)).catch(
         () => {},
       );
     } catch {
-      // parseHello accepted it, so this does not happen; skip the key.
+      // parseHello его уже принял, так что сюда не попадаем; ключ пропускаем.
     }
     return { deviceId, mtu: device.mtu, hello };
   } catch (error) {
@@ -454,10 +444,10 @@ const probe = async (ble: BleManager, deviceId: string): Promise<Peer> => {
 };
 
 /**
- * Scans until a nearby device proves (by signature) it owns `address`. Every
- * other valid peer found on the way is passed to `visit` while still
- * connected (relay exchange). With `address` null it only visits, and
- * rejects when the scan time is up.
+ * Сканирует, пока устройство рядом не докажет подписью, что владеет
+ * `address`. Каждый другой валидный собеседник, найденный по пути, пока
+ * соединение ещё открыто, передаётся в `visit` (обмен для ретрансляции). При
+ * `address` = null только обходит и отклоняется, когда время скана выйдет.
  */
 const findPeer = (
   ble: BleManager,
@@ -500,7 +490,6 @@ const findPeer = (
         tried.add(device.id);
         // По одному подключению за раз: большинство телефонов держат
         // 1–3 BLE-соединения, и параллельные попытки чаще падают все.
-        // One connection at a time; most phones handle few in parallel.
         probing = probing.then(async () => {
           if (done) {
             return;
@@ -519,7 +508,7 @@ const findPeer = (
               await ble.cancelDeviceConnection(device.id).catch(() => {});
             }
           } catch {
-            // Not reachable or not a valid peer: keep scanning.
+            // Недоступен или не наш собеседник: сканируем дальше.
           }
         });
       })
@@ -550,20 +539,21 @@ const writeFrame = async (
 
 const ownEntryId = (messageId: string) => `own-${messageId}`;
 
-// Entry id -> wallet addresses it was already handed to in this app session,
-// so the same envelope is not written to the same courier over and over.
+// id записи -> адреса кошельков, которым её уже передали в этом сеансе
+// приложения: один и тот же конверт не пишем одному курьеру по кругу.
 const handedOver = new Map<string, Set<string>>();
 
 /**
- * The sealed envelope of an entry. Own entries are sealed the first time the
- * recipient's wallet key is known (from an earlier Bluetooth meeting) and the
- * envelope is stored, so every courier gets the same bytes. Null when it
- * can't be sealed yet: then only a direct meeting delivers it.
+ * Запечатанный конверт записи. Свои записи запечатываются, как только
+ * становится известен ключ кошелька получателя (с прошлой встречи по
+ * Bluetooth). null — запечатать пока нельзя, тогда доставит только прямая
+ * встреча.
+ *
+ * Почему конверт запечатывается ОДИН раз и хранится: курьеры отбрасывают
+ * дубли по хэшу конверта. Если бы мы запечатывали заново на каждую встречу
+ * (новый случайный эфемерный ключ → новые байты), каждый курьер считал бы
+ * копии разными и носил бы их все.
  */
-// Почему конверт запечатывается ОДИН раз и хранится: курьеры отбрасывают
-// дубли по хэшу конверта. Если бы мы запечатывали заново на каждую встречу
-// (новый случайный эфемерный ключ → новые байты), каждый курьер считал бы
-// копии разными и носил бы их все.
 const envelopeFor = async (entry: RelayEntry): Promise<Uint8Array | null> => {
   if (entry.envelope) {
     return fromBase64(entry.envelope);
@@ -605,11 +595,11 @@ const queueOwn = async (
     createdAt: Date.now(),
   };
   await DatabaseService.enqueueRelay(entry);
-  // Too long to relay, or their key is unknown: it still waits for them.
+  // Слишком длинное для ретрансляции или ключ неизвестен: сообщение всё
+  // равно ждёт получателя.
   await envelopeFor(entry).catch(() => null);
 };
 
-/** Delivers an entry to its recipient, who is `peer`. */
 const deliverEntry = async (
   ble: BleManager,
   peer: Peer,
@@ -642,16 +632,15 @@ const deliverEntry = async (
 };
 
 /**
- * Runs while connected to `peer`: entries meant for it are delivered and
- * removed from the queue; the rest are handed over (as sealed envelopes) for
- * it to carry on, and kept here too.
+ * Выполняется, пока есть соединение с `peer`. Правило обмена при любой
+ * встрече двух телефонов:
+ *   • то, что предназначено этому телефону, — отдать и удалить у себя;
+ *   • остальное — НЕ удалять, а дать копию запечатанным конвертом (курьер
+ *     понесёт дальше).
+ * Копия у себя остаётся, потому что мы не знаем, встретит ли курьер
+ * адресата раньше нас. Лишние копии безвредны: получатель отсекает дубли по
+ * id, а TTL и лимит пересылок не дают им жить вечно.
  */
-// Правило обмена при любой встрече двух телефонов:
-//   • то, что предназначено этому телефону, — отдать и удалить у себя;
-//   • остальное — НЕ удалять, а дать копию (курьер понесёт дальше).
-// Копия у себя остаётся, потому что мы не знаем, встретит ли курьер
-// адресата раньше нас. Лишние копии безвредны: получатель отсекает дубли по
-// id, а TTL и лимит пересылок не дают им жить вечно.
 const exchangeWithPeer = async (
   ble: BleManager,
   peer: Peer,
@@ -698,21 +687,22 @@ const exchangeWithPeer = async (
       );
       handed += 1;
     } catch {
-      // Keep the entry and try the next one. Never log contents.
+      // Запись оставляем и пробуем следующую. Содержимое не логируем.
       console.warn('Could not pass on a queued mesh message');
     }
   }
 };
 
 /**
- * A relay frame written to this phone. If it is for this wallet it is opened
- * and handed to `onMessage` like a direct message; otherwise the sealed
- * envelope is stored to be carried on (it can't be read here).
+ * Relay-кадр, записанный на этот телефон. Если он для нашего кошелька —
+ * открываем и отдаём в `onMessage`, как прямое сообщение; иначе сохраняем
+ * запечатанный конверт, чтобы нести дальше.
+ *
+ * Почему курьер не может прочитать или подменить чужой конверт: он
+ * зашифрован ключом кошелька получателя (AES-GCM, подделка ломает тег), а
+ * внутри — подпись отправителя. Всё, что курьер видит, — 8-байтовый тег
+ * (хэш адреса) и число пересылок.
  */
-// Почему курьер не может прочитать или подменить чужой конверт: он
-// зашифрован ключом кошелька получателя (AES-GCM, подделка ломает тег), а
-// внутри — подпись отправителя. Всё, что курьер видит, — 8-байтовый тег
-// (хэш адреса) и число пересылок.
 const receiveRelayFrame = async (
   frame: Uint8Array,
   onMessage: (message: IncomingMeshMessage) => void,
@@ -725,9 +715,9 @@ const receiveRelayFrame = async (
   const tag = hexOf(decoded.tag);
   if (tag === routingTagHex(wallet.address)) {
     const { from, payload } = openEnvelope(wallet, decoded.envelope);
-    // The signed time bounds how long a courier can replay an envelope (for
-    // example after the message was deleted here): each of up to
-    // MAX_RELAY_HOPS + 1 phones may hold it for RELAY_TTL_MS.
+    // Подписанное время ограничивает, сколько курьер может переигрывать
+    // конверт (например, после того как сообщение здесь удалили): каждый из
+    // максимум MAX_RELAY_HOPS + 1 телефонов держит его до RELAY_TTL_MS.
     const now = Date.now();
     if (
       payload.timestamp < now - (MAX_RELAY_HOPS + 1) * RELAY_TTL_MS ||
@@ -758,8 +748,8 @@ const receiveRelayFrame = async (
   });
 };
 
-// Relay frames are handled one at a time, so the carried-entry limit can't
-// be overrun by frames that arrive together.
+// Relay-кадры обрабатываются по одному, иначе пачка одновременных кадров
+// могла бы проскочить лимит чужих записей.
 let relayReceiveQueue: Promise<void> = Promise.resolve();
 
 const receiveRelayFrameInOrder = (
@@ -780,9 +770,9 @@ const runExclusive = <T>(job: () => Promise<T>): Promise<T> => {
 };
 
 /**
- * One short scan that delivers or hands over queued messages to every phone
- * in range. Does nothing when the queue is empty. Runs between sends, never
- * at the same time as one.
+ * Один короткий скан, который доставляет или передаёт сообщения из очереди
+ * всем телефонам в зоне. При пустой очереди ничего не делает. Выполняется
+ * между отправками, никогда одновременно с ними.
  */
 export const relaySweep = (): Promise<void> =>
   runExclusive(async () => {
@@ -817,13 +807,13 @@ const scheduleSweep = (): void => {
         }
       });
   }, RELAY_SWEEP_INTERVAL_MS);
-  // Node (tests) only: don't keep the process alive for this timer.
+  // Только для Node (тесты): этот таймер не должен держать процесс.
   (sweepTimer as { unref?: () => void }).unref?.();
 };
 
 /**
- * Drops a message of ours from the relay queue, e.g. once it went out over
- * XMTP. Couriers may still hold a copy; the recipient drops duplicates by id.
+ * Убирает наше сообщение из очереди ретрансляции, например после отправки
+ * через XMTP. У курьеров копия может остаться; получатель отсеет дубли по id.
  */
 export const forgetQueuedMessage = (messageId: string): Promise<void> =>
   DatabaseService.deleteRelayEntry(ownEntryId(messageId));
@@ -847,7 +837,7 @@ const deliver = async (
       INBOX_UUID,
       sealFrame(own, peer.hello, { ...message, to: peer.hello.address }),
     );
-    // Anything else queued for this phone goes along now.
+    // Всё остальное, что ждёт этот телефон, отдаём заодно.
     await exchangeWithPeer(ble, peer, own).catch(() => {});
   } finally {
     await ble.cancelDeviceConnection(peer.deviceId).catch(() => {});
@@ -855,14 +845,13 @@ const deliver = async (
 };
 
 /**
- * Finds `recipientWalletAddress` among nearby phones, encrypts `message` for
- * that phone's current session key and writes it over Bluetooth. Encryption
- * happens here, after the handshake, because the key depends on the peer's
- * session. Resolves to 'delivered' once the last chunk is handed to the
- * Bluetooth stack (no delivery receipt yet). If the recipient is not in
- * range, the message goes into relay_queue and it resolves to 'queued'.
- * Other failures (Bluetooth off, no permission) reject. Sends run one at a
- * time.
+ * Ищет `recipientWalletAddress` среди телефонов рядом, шифрует `message` на
+ * текущий сеансовый ключ этого телефона и пишет по Bluetooth. Шифруем здесь,
+ * после рукопожатия, потому что ключ зависит от сеанса собеседника.
+ * Возвращает 'delivered', когда последний кусок отдан Bluetooth-стеку
+ * (подтверждения доставки пока нет). Если получателя нет в зоне, сообщение
+ * ложится в relay_queue и возвращается 'queued'. Прочие сбои (Bluetooth
+ * выключен, нет разрешений) отклоняют промис. Отправки идут по одной.
  */
 export const sendMessage = (
   recipientWalletAddress: string,

@@ -2,7 +2,7 @@
  * @format
  */
 
-// Must load before anything that imports ethers (see WalletService).
+// Должен загрузиться раньше всего, что импортирует ethers (см. WalletService).
 import 'react-native-get-random-values';
 import { AppRegistry } from 'react-native';
 import App from './App';

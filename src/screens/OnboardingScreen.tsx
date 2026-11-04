@@ -31,7 +31,7 @@ export default function OnboardingScreen({
   useEffect(() => {
     mounted.current = true;
     let cancelled = false;
-    // Creates the wallet on the very first launch.
+    // При самом первом запуске создаёт кошелёк.
     getWalletAddress()
       .then(value => {
         if (!cancelled) {
@@ -57,8 +57,8 @@ export default function OnboardingScreen({
       return;
     }
     await Clipboard.setStringAsync(address);
-    // The screen may have closed while the clipboard call ran: a timer set
-    // now would never be cleared.
+    // Экран мог закрыться, пока шло обращение к буферу обмена: таймер, заведённый
+    // сейчас, уже никто не очистит.
     if (!mounted.current) {
       return;
     }
@@ -70,7 +70,7 @@ export default function OnboardingScreen({
   };
 
   const start = async () => {
-    // The flag is only a convenience: if it can't be saved, still go on.
+    // Флаг — лишь удобство: если сохранить его не вышло, всё равно идём дальше.
     await markOnboardingDone();
     navigation.reset({ index: 0, routes: [{ name: 'ChatList' }] });
   };

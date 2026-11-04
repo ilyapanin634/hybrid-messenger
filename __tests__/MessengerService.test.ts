@@ -54,8 +54,8 @@ jest.mock('../src/services/MeshService', () => ({
   forgetQueuedMessage: jest.fn(async () => {}),
 }));
 
-// MessengerService configures NetInfo when it loads; keep that call before
-// beforeEach() clears the mocks.
+// MessengerService вызывает NetInfo.configure при загрузке модуля; этот вызов
+// нужно сохранить до того, как beforeEach() сбросит моки.
 const netInfoConfig = (NetInfo.configure as jest.Mock).mock.calls[0]?.[0];
 
 const PEER = '0x1111111111111111111111111111111111111111';
@@ -132,7 +132,7 @@ describe('online', () => {
 
     expect(status).toBe('sent');
     expect(order).toEqual(['sqlite', 'xmtp (shown: 1)']);
-    // The app's own message id travels with the text.
+    // Собственный id сообщения из приложения передаётся вместе с текстом.
     expect(xmtpSend).toHaveBeenCalledWith(
       xmtpClient,
       PEER,
@@ -207,7 +207,7 @@ describe('fallback from XMTP to the mesh', () => {
   it('falls back when XMTP does not answer in time', async () => {
     jest.useFakeTimers();
     try {
-      xmtpSend.mockReturnValue(new Promise(() => {})); // never settles
+      xmtpSend.mockReturnValue(new Promise(() => {})); // так и не завершится
 
       const sending = sendMessage('xmtp-chat', 'Hi');
       await jest.advanceTimersByTimeAsync(XMTP_SEND_TIMEOUT_MS);
@@ -310,7 +310,7 @@ describe('receiving over the mesh', () => {
       senderId: PEER,
       status: 'mesh',
     });
-    // Our clock, not the sender's claimed timestamp.
+    // Время по нашим часам, а не то, что заявил отправитель.
     expect(stored.timestamp).toBeGreaterThan(1);
   });
 
@@ -1252,13 +1252,13 @@ describe('races and edge cases', () => {
       );
       startServices();
 
-      await emit(true); // the stream starts, but is slow
-      await emit(false); // ...and the connection drops meanwhile
+      await emit(true); // стрим запускается, но медленно
+      await emit(false); // ...а соединение тем временем пропадает
       finishStart(stop);
       await tick();
 
       expect(stop).toHaveBeenCalledTimes(1);
-      // Back online: a fresh stream is opened, none was left running.
+      // Снова онлайн: открыт новый стрим, старый не остался висеть.
       listen.mockReset().mockResolvedValue(jest.fn());
       await emit(true);
       expect(listen).toHaveBeenCalledTimes(1);
@@ -1330,7 +1330,7 @@ describe('races and edge cases', () => {
 
       const running = flushPendingMessages();
       await tick();
-      // A new failure appears and the connection "returns" mid-flush.
+      // Появляется новая ошибка, и соединение «возвращается» посреди flush.
       useChatStore.setState({
         messages: {
           'xmtp-chat': [failedMessage('first', 1), failedMessage('second', 2)],

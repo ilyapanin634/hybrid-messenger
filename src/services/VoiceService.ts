@@ -14,19 +14,18 @@ import {
   type PickedMedia,
 } from './MediaService';
 
-// Voice messages are recorded to a file inside the app's own storage and
-// never leave it except as an ordinary attachment sent through the media path
-// (XMTP). Nothing is uploaded, and the microphone is only open between the
-// start and stop taps.
+// Голосовые пишутся в файл в хранилище приложения и уходят оттуда только как
+// обычное вложение через путь отправки медиа (XMTP). Ничего никуда не
+// загружается, а микрофон открыт только между нажатиями «старт» и «стоп».
 
-/** Longest recording; it stops by itself here (keeps the file inline-sized). */
+/** Предел записи: дальше она останавливается сама (чтобы файл влезал во вложение XMTP). */
 export const MAX_VOICE_MS = 120_000;
-/** Shorter taps are treated as accidental and thrown away. */
+/** Более короткие нажатия считаются случайными и выбрасываются. */
 export const MIN_VOICE_MS = 500;
 export const VOICE_MIME = 'audio/mp4';
 
-// Mono AAC at 32 kbps: about 4 KB per second, so two minutes still fit in an
-// XMTP message (700 KB) and 25 seconds fit the 100 KB Bluetooth limit.
+// Моно AAC 32 kbps — около 4 KB в секунду: две минуты ещё влезают в
+// XMTP-сообщение (700 KB), а 25 секунд — в лимит Bluetooth 100 KB.
 const AUDIO_SET: AudioSet = {
   AudioSourceAndroid: AudioSourceAndroidType.MIC,
   OutputFormatAndroid: OutputFormatAndroidType.MPEG_4,
@@ -40,7 +39,7 @@ const AUDIO_SET: AudioSet = {
   AVEncoderAudioQualityKeyIOS: AVEncoderAudioQualityIOSType.low,
 };
 
-/** The microphone was refused. The message is meant to be shown. */
+/** В доступе к микрофону отказано. Текст ошибки показывается пользователю. */
 export class VoicePermissionError extends Error {
   constructor() {
     super('Нет доступа к микрофону. Разрешите его в настройках телефона.');
@@ -48,11 +47,11 @@ export class VoicePermissionError extends Error {
   }
 }
 
-/** The name carries the length, so a received voice message needs no extra data. */
+/** Длительность зашита в имя файла, так что полученному голосовому не нужны лишние данные. */
 export const voiceFileName = (startedAt: number, durationMs: number) =>
   `voice-${startedAt}-${Math.round(durationMs)}ms.m4a`;
 
-/** Length in ms read from a name made by voiceFileName, else null. */
+/** Длительность в мс из имени, созданного voiceFileName, иначе null. */
 export const parseVoiceDuration = (name: string): number | null => {
   const match = /^voice-\d+-(\d+)ms\./.exec(name);
   return match ? Number(match[1]) : null;
@@ -66,20 +65,20 @@ export const formatDuration = (ms: number): string => {
 };
 
 const RECORDING_FILE = `${MEDIA_DIR}recording.m4a`;
-// The recorder wants a plain path, not a file:// URL.
+// Рекордеру нужен обычный путь, а не URL с file://.
 const stripScheme = (uri: string) => uri.replace(/^file:\/\//, '');
 
 type ActiveRecording = { startedAt: number; limitReached: boolean };
 let active: ActiveRecording | null = null;
-// A start is in flight (permission prompt, recorder warming up). Without this
-// a second tap would open a second recorder, and leaving the chat meanwhile
-// would find nothing to cancel and leave the microphone open.
+// Старт ещё идёт (запрос разрешения, прогрев рекордера). Без этого флага
+// второе нажатие открыло бы второй рекордер, а выход из чата в этот момент
+// не нашёл бы, что отменять, и микрофон остался бы открытым.
 let starting = false;
 let cancelRequested = false;
 
 const ensureMicrophone = async (): Promise<void> => {
   if (Platform.OS !== 'android') {
-    // iOS asks by itself the first time, using Info.plist's description.
+    // iOS спрашивает сам при первом обращении, с текстом из Info.plist.
     return;
   }
   const result = await PermissionsAndroid.request(
@@ -93,9 +92,9 @@ const ensureMicrophone = async (): Promise<void> => {
 export const isRecording = () => active !== null;
 
 /**
- * Starts recording into the app's media folder. `onTick` gets the elapsed time
- * in ms; `onLimit` fires once when MAX_VOICE_MS is reached (the caller should
- * then call stopRecording()).
+ * Начинает запись в папку медиа. `onTick` получает прошедшее время в мс;
+ * `onLimit` срабатывает один раз при достижении MAX_VOICE_MS (после этого
+ * вызывающий должен вызвать stopRecording()).
  */
 export const startRecording = async (
   callbacks: { onTick?: (ms: number) => void; onLimit?: () => void } = {},
@@ -119,7 +118,7 @@ export const startRecording = async (
       false,
     );
     if (cancelRequested) {
-      // The chat was closed while the recorder was starting.
+      // Чат закрыли, пока рекордер запускался.
       await AudioRecorderPlayer.stopRecorder().catch(() => {});
       await deleteMedia(RECORDING_FILE).catch(() => {});
       throw new Error('Recording was cancelled');
@@ -138,10 +137,10 @@ export const startRecording = async (
 };
 
 /**
- * Stops and returns the recording as a file ready for
- * MessengerService.sendMediaMessage, or null if nothing was recording or it
- * was too short. The caller should delete the file (deleteMedia) afterwards:
- * sending makes its own copy.
+ * Останавливает запись и отдаёт файл, готовый для
+ * MessengerService.sendMediaMessage, или null, если запись не шла или вышла
+ * слишком короткой. Потом вызывающий должен удалить файл (deleteMedia):
+ * отправка делает свою копию.
  */
 export const stopRecording = async (): Promise<PickedMedia | null> => {
   const current = active;
@@ -171,7 +170,7 @@ export const stopRecording = async (): Promise<PickedMedia | null> => {
   };
 };
 
-/** Stops and discards the recording (the screen was closed mid-recording). */
+/** Останавливает и выбрасывает запись (экран закрыли посреди записи). */
 export const cancelRecording = async (): Promise<void> => {
   if (starting) {
     cancelRequested = true;

@@ -38,19 +38,15 @@ import {
 // • openFrame бросает ОДНУ общую ошибку на любой сбой: по разным ошибкам
 //   атакующий мог бы понять, какая проверка не прошла.
 //
-// End-to-end encryption for the Bluetooth mesh. Nothing readable goes over the
-// air: only public keys, signatures and AES-GCM ciphertext.
+// Итог: в эфир не уходит ничего читаемого, только публичные ключи, подписи и
+// шифротекст AES-GCM.
 //
-// Each app session gets a fresh (ephemeral) secp256k1 key. Its public half is
-// signed with the wallet key, so a peer can check who owns it: without that
-// signature anyone in radio range could swap in their own key (MITM).
-//
-//   hello  = version | ephemeralPublicKey(33) | walletSignature(65)    99 bytes
+//   hello  = version | ephemeralPublicKey(33) | walletSignature(65)    99 байт
 //   frame  = version | senderHello(98) | recipientEphemeralKey(33)
-//            | nonce(12) | AES-256-GCM(payload) incl. 16-byte tag
+//            | nonce(12) | AES-256-GCM(payload) вместе с 16-байтным тегом
 //
-// key = HKDF-SHA256(ECDH x-coordinate, salt = SHA-256(sorted public keys))
-// The header (everything before the nonce) is authenticated as AAD.
+// key = HKDF-SHA256(x-координата ECDH, salt = SHA-256(отсортированные ключи))
+// Заголовок (всё до nonce) аутентифицируется как AAD.
 
 export const PROTOCOL_VERSION = 1;
 
@@ -60,7 +56,7 @@ const NONCE_LENGTH = 12;
 const TAG_LENGTH = 16;
 export const HELLO_LENGTH = 1 + PUBLIC_KEY_LENGTH + SIGNATURE_LENGTH;
 const HEADER_LENGTH = HELLO_LENGTH + PUBLIC_KEY_LENGTH;
-// Keeps a single message small enough to cross BLE in reasonable time.
+// Чтобы одно сообщение проходило по BLE за разумное время.
 export const MAX_PAYLOAD_BYTES = 4096;
 
 const KDF_INFO = toUtf8Bytes('HybridMessenger mesh v1 aes-256-gcm');
@@ -69,7 +65,7 @@ export type MeshPayload = {
   id: string;
   text: string;
   timestamp: number;
-  // Recipient wallet address: stops a frame from being replayed to someone else.
+  // Адрес кошелька получателя: кадр нельзя переиграть кому-то другому.
   to: string;
 };
 
@@ -77,7 +73,7 @@ export type MeshSession = {
   address: string;
   publicKey: Uint8Array;
   hello: Uint8Array;
-  // Kept in memory only, for this session. Never persisted or logged.
+  // Только в памяти и только на этот сеанс. Не сохраняется и не логируется.
   signingKey: SigningKey;
 };
 
@@ -131,17 +127,17 @@ const readHello = (bytes: Uint8Array): PeerHello => {
   }
   const publicKey = bytes.slice(1, 1 + PUBLIC_KEY_LENGTH);
   const signature = bytes.slice(1 + PUBLIC_KEY_LENGTH);
-  // Rejects keys that aren't points on the curve.
+  // Отсекает ключи, которые не являются точками кривой.
   SigningKey.computePublicKey(publicKey, true);
-  // Recovers the wallet that signed this session key.
+  // Восстанавливает кошелёк, подписавший этот сеансовый ключ.
   const address = verifyMessage(helloMessage(publicKey), hexlify(signature));
   return { address, publicKey };
 };
 
 /**
- * The compressed public key of the wallet that signed a hello (33 bytes).
- * Store-and-forward relaying encrypts for this key, so a message can wait for
- * a peer whose current session key is unknown. Throws on an invalid hello.
+ * Сжатый публичный ключ кошелька, подписавшего hello (33 байта). Ретрансляция
+ * store-and-forward шифрует именно на него, чтобы сообщение могло дождаться
+ * собеседника, чей текущий сеансовый ключ неизвестен. Бросает на кривом hello.
  */
 export const recoverWalletPublicKey = (bytes: Uint8Array): Uint8Array => {
   const { publicKey } = parseHello(bytes);
@@ -153,7 +149,7 @@ export const recoverWalletPublicKey = (bytes: Uint8Array): Uint8Array => {
   return getBytes(SigningKey.computePublicKey(uncompressed, true));
 };
 
-/** Validates a peer's hello and returns the wallet address that owns it. */
+/** Проверяет hello собеседника и возвращает адрес кошелька-владельца. */
 export const parseHello = (bytes: Uint8Array): PeerHello => {
   try {
     return readHello(bytes);
@@ -174,7 +170,7 @@ const deriveKey = (
   return hkdf(sha256, shared.slice(1, 33), salt, KDF_INFO, 32);
 };
 
-/** Encrypts `payload` for `peer`. The result is safe to send in the clear. */
+/** Шифрует `payload` для `peer`. Результат можно слать в открытый эфир. */
 export const sealFrame = (
   session: MeshSession,
   peer: PeerHello,
@@ -199,8 +195,8 @@ export const sealFrame = (
 };
 
 /**
- * Decrypts a frame addressed to this session. Throws if it was tampered with,
- * was meant for another session or wallet, or isn't valid.
+ * Расшифровывает кадр, адресованный этому сеансу. Бросает, если кадр изменён,
+ * предназначен другому сеансу или кошельку либо просто некорректен.
  */
 export const openFrame = (
   session: MeshSession,
@@ -243,13 +239,13 @@ export const openFrame = (
     }
     return { from: sender.address, payload };
   } catch {
-    // One generic error: don't tell an attacker which check failed.
+    // Одна общая ошибка: атакующему незачем знать, какая проверка не прошла.
     throw new Error('Could not open mesh frame');
   }
 };
 
-// --- Chunking -------------------------------------------------------------
-// A BLE write carries at most MTU - 3 bytes. Frames are split into chunks:
+// --- Нарезка на куски -----------------------------------------------------
+// Одна BLE-запись несёт максимум MTU - 3 байта. Кадры режутся на куски:
 //   frameId(4) | index(1) | count(1) | data
 
 const CHUNK_HEADER_LENGTH = 6;
@@ -289,8 +285,8 @@ type PendingFrame = {
 };
 
 /**
- * Rebuilds frames from chunks. Bounded in count, size and age, so a nearby
- * device can't exhaust memory by sending endless partial frames.
+ * Собирает кадры из кусков. Ограничен по числу, размеру и возрасту кадров,
+ * чтобы устройство рядом не забило память бесконечными недособранными кадрами.
  */
 export class FrameReassembler {
   private pending = new Map<string, PendingFrame>();

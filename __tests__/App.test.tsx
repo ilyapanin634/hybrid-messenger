@@ -10,14 +10,14 @@ import OnboardingScreen from '../src/screens/OnboardingScreen';
 import ChatListScreen from '../src/screens/ChatListScreen';
 import { __resetStore } from '../__mocks__/async-storage';
 
-// The real provider renders nothing until the native side reports insets.
+// Настоящий провайдер ничего не рендерит, пока натив не сообщит insets.
 jest.mock(
   'react-native-safe-area-context',
   () => require('react-native-safe-area-context/jest/mock').default,
 );
 
-// The real container resolves its state asynchronously and renders nothing
-// until then; a pass-through is enough here.
+// Настоящий контейнер получает состояние асинхронно и до этого ничего не
+// рендерит; здесь хватит простой обёртки.
 jest.mock('@react-navigation/native', () => ({
   ...jest.requireActual('@react-navigation/native'),
   NavigationContainer: ({ children }: { children: React.ReactNode }) =>
@@ -25,11 +25,11 @@ jest.mock('@react-navigation/native', () => ({
   useNavigation: () => ({ navigate: jest.fn() }),
 }));
 
-// Props of every registered screen, from the last render.
+// Пропсы каждого зарегистрированного экрана с последнего рендера.
 const mockScreens: Record<string, { options?: unknown }> = {};
 
-// The real native stack needs native screens; this stand-in renders only the
-// screen that `initialRouteName` picks, which is what these tests check.
+// Настоящему native stack нужны нативные экраны; эта замена рендерит только
+// экран из `initialRouteName` — именно это тесты и проверяют.
 jest.mock('@react-navigation/native-stack', () => {
   const ReactLib = require('react');
   return {
@@ -85,7 +85,7 @@ test('opens a chat with a slide from the right', async () => {
     animation: 'slide_from_right',
     animationDuration: 280,
   });
-  // Other screens keep the platform default.
+  // Остальные экраны оставляют анимацию платформы по умолчанию.
   expect(mockScreens.ChatList.options).toBeUndefined();
 });
 

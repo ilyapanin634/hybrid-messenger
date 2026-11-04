@@ -7,7 +7,7 @@
     <key>CFBundleDevelopmentRegion</key>
     <string>en</string>
     <key>CFBundleDisplayName</key>
-    <string>HybridMessenger</string>
+    <string>Hybrid Messenger</string>
     <key>CFBundleExecutable</key>
     <string>$(EXECUTABLE_NAME)</string>
     <key>CFBundleIdentifier</key>
@@ -37,6 +37,8 @@
     <string>Нам нужен Bluetooth для работы офлайн-режима (Mesh) без интернета.</string>
     <key>NSMicrophoneUsageDescription</key>
     <string>Нам нужен доступ к микрофону для записи голосовых сообщений.</string>
+    <key>NSLocationWhenInUseUsageDescription</key>
+    <string>Местоположение нужно, только когда вы сами отправляете геолокацию в чат.</string>
     <key>NSPhotoLibraryUsageDescription</key>
     <string>Нам нужен доступ к фото для отправки изображений.</string>
     <key>NSPhotoLibraryAddUsageDescription</key>

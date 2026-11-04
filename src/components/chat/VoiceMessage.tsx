@@ -15,7 +15,7 @@ type VoiceMessageProps = {
   onLongPress?: () => void;
 };
 
-// Play/pause drawn from Views, like the other icons (no icon font).
+// Play/pause из View, как и остальные иконки (шрифта иконок нет).
 function PlayIcon({ color }: { color: string }) {
   return <View style={[styles.triangle, { borderLeftColor: color }]} />;
 }
@@ -45,7 +45,7 @@ export default function VoiceMessage({
     state.uri === uri ? state.durationMs : 0,
   );
 
-  // The length is in the file name; the player knows it once it has started.
+  // Длительность зашита в имя файла; плеер узнаёт её только после старта.
   const durationMs = playerDurationMs || parseVoiceDuration(name) || 0;
   const progress = durationMs > 0 ? Math.min(1, positionMs / durationMs) : 0;
   const color = isMine ? colors.bubbleMineText : colors.bubbleTheirsAccent;

@@ -32,7 +32,7 @@ beforeEach(() => {
   useThemeStore.setState({ mode: 'system' });
 });
 
-// Unmount first, so resetting the store does not update a live tree.
+// Сначала размонтируем, чтобы сброс стора не обновлял живое дерево.
 afterEach(() => {
   act(() => {
     mounted.splice(0).forEach(renderer => renderer.unmount());

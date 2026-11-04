@@ -39,7 +39,7 @@ describe('notifyNewMessage', () => {
     expect(notifeeMock.displayNotification).toHaveBeenCalledTimes(1);
     const [notification] = notifeeMock.displayNotification.mock.calls[0];
     expect(notification.title).toBe('Новое сообщение от Alice');
-    // The body is never set: the text stays inside the app.
+    // Тело не задаётся: текст сообщения не покидает приложение.
     expect(notification.body).toBeUndefined();
     expect(notification.subtitle).toBeUndefined();
     expect(notification.id).toBe('chat-chat-7');

@@ -1,4 +1,4 @@
-// In-memory stand-in for expo-file-system/legacy (a native module).
+// Замена expo-file-system/legacy (нативный модуль), всё хранится в памяти.
 export const documentDirectory = 'file:///data/documents/';
 export const cacheDirectory = 'file:///data/cache/';
 
@@ -21,7 +21,7 @@ export const readAsStringAsync = jest.fn(
 );
 export const deleteAsync = jest.fn(async (uri: string) => {
   files.delete(uri);
-  // Deleting a folder removes everything inside it.
+  // Удаление папки удаляет и всё, что в ней лежит.
   for (const key of [...files.keys()]) {
     if (uri.endsWith('/') && key.startsWith(uri)) {
       files.delete(key);

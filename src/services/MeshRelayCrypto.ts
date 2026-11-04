@@ -38,26 +38,21 @@ import {
 // «это для Алисы?», если адрес Алисы известен, — это сознательный
 // компромисс: без тега курьер не знал бы, кому отдать.
 //
-// Store-and-forward over the mesh. A message for someone who is not nearby is
-// sealed for their WALLET key (not a session key, which only exists while
-// their app runs) and handed to other phones that carry it on.
-// Couriers can't read it: they only see the routing tag, the hop count and
-// ciphertext.
+// Курьеры прочитать конверт не могут: им видны только тег маршрута, счётчик
+// переходов и шифротекст.
 //
 //   envelope = version(1) | ephemeralPublicKey(33) | nonce(12)
-//              | AES-256-GCM(JSON payload) incl. 16-byte tag
-//   key      = HKDF-SHA256(ECDH(ephemeral, recipient wallet key) x-coordinate,
-//                          salt = SHA-256(ephemeral | recipient key))
-//   relay frame (BLE, RELAY_UUID) = hops(1) | routingTag(8) | envelope
-//
-// Inside, the payload is signed by the sender's wallet (EIP-191), so the
-// recipient knows who wrote it whoever carried it.
+//              | AES-256-GCM(JSON payload) вместе с 16-байтным тегом
+//   key      = HKDF-SHA256(x-координата ECDH(ephemeral, ключ кошелька
+//                          получателя),
+//                          salt = SHA-256(ephemeral | ключ получателя))
+//   relay-кадр (BLE, RELAY_UUID) = hops(1) | routingTag(8) | envelope
 
 export const RELAY_VERSION = 1;
 export const ROUTING_TAG_BYTES = 8;
-// How many phones may carry a message before it reaches the recipient.
+// Сколько телефонов может нести сообщение, прежде чем оно дойдёт до получателя.
 export const MAX_RELAY_HOPS = 3;
-// Keeps a relay frame inside the mesh's frame size limit (MeshCrypto).
+// Чтобы relay-кадр укладывался в лимит размера mesh-кадра (MeshCrypto).
 export const MAX_ENVELOPE_PLAINTEXT = 3500;
 
 const PUBLIC_KEY_LENGTH = 33;
@@ -70,7 +65,7 @@ export type RelayPayload = {
   id: string;
   text: string;
   timestamp: number;
-  // Recipient wallet address.
+  // Адрес кошелька получателя.
   to: string;
 };
 
@@ -78,8 +73,8 @@ const bytesConcat = (...parts: Uint8Array[]): Uint8Array =>
   getBytes(concat(parts));
 
 /**
- * Who a relayed message is for, as couriers see it: 8 bytes of a hash of the
- * address, so the address itself does not travel in the clear.
+ * Кому адресовано ретранслируемое сообщение, как это видят курьеры: 8 байт
+ * хэша адреса, чтобы сам адрес не шёл в открытом виде.
  */
 export const routingTag = (address: string): Uint8Array =>
   getBytes(keccak256(toUtf8Bytes(`hm-relay:${address.toLowerCase()}`))).slice(
@@ -90,7 +85,7 @@ export const routingTag = (address: string): Uint8Array =>
 export const routingTagHex = (address: string): string =>
   hexlify(routingTag(address)).slice(2);
 
-/** A stable id for an envelope, used to drop copies of the same one. */
+/** Стабильный id конверта, по нему отсеиваются копии одного и того же. */
 export const envelopeId = (envelope: Uint8Array): string =>
   hexlify(sha256(envelope).slice(0, 16)).slice(2);
 
@@ -118,8 +113,8 @@ const deriveKey = (
   );
 
 /**
- * Seals `payload` for the owner of `recipientWalletKey` (33-byte compressed
- * key, see MeshCrypto.recoverWalletPublicKey) and signs it with `wallet`.
+ * Запечатывает `payload` для владельца `recipientWalletKey` (сжатый ключ в 33
+ * байта, см. MeshCrypto.recoverWalletPublicKey) и подписывает его `wallet`.
  */
 export const sealEnvelope = async (
   wallet: BaseWallet,
@@ -149,9 +144,9 @@ export const sealEnvelope = async (
 };
 
 /**
- * Opens an envelope sealed for `wallet`. Checks that it is addressed to this
- * wallet and signed by the wallet it names as sender. One generic error for
- * every failure.
+ * Открывает конверт, запечатанный для `wallet`. Проверяет, что он адресован
+ * этому кошельку и подписан тем кошельком, который назван отправителем. На
+ * любой сбой — одна общая ошибка.
  */
 export const openEnvelope = (
   wallet: BaseWallet,

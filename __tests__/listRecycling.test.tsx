@@ -1,6 +1,6 @@
-// FlashList recycles row components: the same mounted component gets the
-// props of another message or chat. Nothing that belongs to one item may
-// carry over to the next (audit regression tests).
+// FlashList переиспользует компоненты строк: тот же смонтированный компонент
+// получает пропсы другого сообщения или чата. Ничто, относящееся к одному
+// элементу, не должно перейти на следующий (регрессионные тесты аудита).
 import React from 'react';
 import { Text } from 'react-native';
 import ReactTestRenderer, { act } from 'react-test-renderer';
@@ -46,7 +46,7 @@ it('reports every message it shows, not only the first one it was mounted for', 
   act(() => {
     tree = ReactTestRenderer.create(bubble(message('a', 'first'), onShown));
   });
-  // Recycled: same component instance, another message.
+  // Переиспользован: тот же экземпляр компонента, другое сообщение.
   act(() => tree.update(bubble(message('b', 'second'), onShown)));
 
   expect(onShown.mock.calls.map(call => call[0])).toEqual(['a', 'b']);
@@ -67,7 +67,7 @@ it('does not carry a revealed spoiler over to another message', () => {
 
   act(() => tree.update(bubble(message('b', 'see ||secret two||'), onShown)));
 
-  // The new message's spoiler starts hidden.
+  // Спойлер нового сообщения изначально скрыт.
   expect(spoiler().props.accessibilityLabel).toBe('Hidden text, tap to reveal');
   expect(
     tree.root

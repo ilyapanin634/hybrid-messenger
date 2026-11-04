@@ -1,10 +1,10 @@
 import { create } from 'zustand';
 import AudioRecorderPlayer from 'react-native-audio-recorder-player';
 
-// One voice message plays at a time. Bubbles read this store to draw their
-// button and progress bar.
+// Одновременно играет только одно голосовое. Пузыри читают этот стор, чтобы
+// рисовать кнопку и полосу прогресса.
 type PlayerState = {
-  // The file being played or paused; null when idle.
+  // Файл, который играет или на паузе; null, когда плеер свободен.
   uri: string | null;
   playing: boolean;
   positionMs: number;
@@ -40,14 +40,14 @@ const listen = () => {
   });
   AudioRecorderPlayer.addPlaybackEndListener(() => {
     usePlayer.setState(IDLE);
-    // Release the native player once a track has finished.
+    // Когда трек доиграл, освобождаем нативный плеер.
     AudioRecorderPlayer.stopPlayer().catch(() => {});
   });
 };
 
 /**
- * Play/pause for one voice message: starts it (stopping any other), pauses it
- * while playing, resumes it while paused.
+ * Play/pause для одного голосового: запускает его (останавливая любое другое),
+ * ставит на паузу, если играет, и продолжает, если на паузе.
  */
 export const togglePlayback = async (uri: string): Promise<void> => {
   listen();

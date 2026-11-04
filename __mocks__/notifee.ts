@@ -1,4 +1,4 @@
-// Stand-in for @notifee/react-native (a native module).
+// Замена @notifee/react-native (нативный модуль).
 export const AuthorizationStatus = {
   NOT_DETERMINED: -1,
   DENIED: 0,

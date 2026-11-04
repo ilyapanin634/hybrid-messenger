@@ -40,8 +40,8 @@ const renderScreen = () => {
 
 let createChatSpy: jest.SpyInstance;
 
-// Importing the store starts hydrate(); let it finish so it can't overwrite
-// the state a test sets up.
+// Импорт стора запускает hydrate(); ждём его, иначе он затрёт состояние,
+// которое готовит тест.
 beforeAll(() => new Promise(resolve => setImmediate(resolve)));
 
 beforeEach(() => {
@@ -50,7 +50,7 @@ beforeEach(() => {
 });
 
 afterEach(() => {
-  // Unmount so the next test's store reset doesn't re-render this screen.
+  // Размонтируем, чтобы сброс стора в следующем тесте не перерисовывал этот экран.
   act(() => mounted.splice(0).forEach(tree => tree.unmount()));
   jest.restoreAllMocks();
 });
@@ -68,7 +68,7 @@ describe('normalizePeerAddress', () => {
     '',
     '0x123',
     '0xZZda6bf26964af9d7eed9e10c3c4a5f7b0e1f1a3',
-    // Mixed case with a wrong checksum is a likely typo.
+    // Смешанный регистр с неверной контрольной суммой — скорее всего опечатка.
     '0xD8da6bf26964af9d7eed9e10c3c4a5f7b0e1f1a3',
   ])('rejects %p', input => {
     expect(normalizePeerAddress(input)).toBeNull();
@@ -168,7 +168,7 @@ describe('double taps (audit)', () => {
     const { byId, type } = renderScreen();
     type('address-input', LOWER);
 
-    // Both taps land before the first save finishes (and before a re-render).
+    // Оба нажатия приходят до того, как закончится первое сохранение (и до перерисовки).
     await act(async () => {
       const add = byId('add-button').props.onPress;
       const first = add();

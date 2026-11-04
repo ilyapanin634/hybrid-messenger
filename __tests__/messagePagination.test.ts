@@ -5,10 +5,10 @@ import {
   type Message,
 } from '../src/store/useChatStore';
 
-// Importing the store starts hydrate(); let it finish first.
+// Импорт стора запускает hydrate(), сначала даём ему закончить.
 beforeAll(() => new Promise(resolve => setImmediate(resolve)));
 
-// Messages m<from>..m<to>, oldest first, as the database would return a page.
+// Сообщения m<from>..m<to>, от старых к новым, как страница из базы.
 const range = (from: number, to: number): Message[] =>
   Array.from({ length: to - from + 1 }, (_, index) => ({
     id: `m${from + index}`,
@@ -97,7 +97,7 @@ describe('loadOlderMessages', () => {
   });
 
   it('stops asking once a short page shows the history ended', async () => {
-    pageSpy.mockResolvedValue(range(141, 150)); // only 10 left
+    pageSpy.mockResolvedValue(range(141, 150)); // осталось всего 10
 
     await useChatStore.getState().loadOlderMessages('c1');
     expect(useChatStore.getState().hasMoreMessages.c1).toBe(false);
@@ -122,7 +122,7 @@ describe('loadOlderMessages', () => {
   });
 
   it('never duplicates a message that is already loaded', async () => {
-    pageSpy.mockResolvedValue(range(150, 199)); // overlaps m150..m199
+    pageSpy.mockResolvedValue(range(150, 199)); // пересекается с m150..m199
 
     await useChatStore.getState().loadOlderMessages('c1');
 

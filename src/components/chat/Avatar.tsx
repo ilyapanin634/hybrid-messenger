@@ -9,7 +9,7 @@ type AvatarProps = {
   size?: number;
 };
 
-/** Round avatar colored from the wallet address. Generated locally. */
+/** Круглый аватар, цвет считается из адреса кошелька прямо на устройстве. */
 export default function Avatar({ address, name, size = 28 }: AvatarProps) {
   const { colors } = useTheme();
   return (

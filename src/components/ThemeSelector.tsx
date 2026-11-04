@@ -11,7 +11,7 @@ export const THEME_OPTIONS: ReadonlyArray<{ mode: ThemeMode; label: string }> =
     { mode: 'dark', label: 'Тёмная' },
   ];
 
-/** Segmented control: follow the system, or force Light / Dark. */
+/** Сегментный переключатель: как в системе, или принудительно Light / Dark. */
 export default function ThemeSelector() {
   const styles = useThemedStyles(createStyles);
   const { mode, setMode } = useTheme();

@@ -32,32 +32,34 @@ import { HDNodeWallet, Wallet, type BaseWallet } from 'ethers';
 // подпись «hello». Ключ и так оказывается в памяти JS при каждом
 // использовании, так что кэш не расширяет поверхность атаки, а сбрасывается
 // при выходе из аккаунта (deleteWallet).
-
-// The private key lives only in the platform secure storage (iOS Keychain /
-// Android Keystore). Never log it, put it in an error message, or persist it
-// anywhere else (SQLite, AsyncStorage, Zustand state).
 //
-// ethers reads `crypto.getRandomValues` when it loads, so
-// `react-native-get-random-values` must be imported first (see index.js).
+// Секретный ключ живёт только в keychain. Не логировать его, не класть в
+// тексты ошибок и не сохранять больше нигде (SQLite, AsyncStorage, стейт
+// Zustand).
+//
+// ethers читает `crypto.getRandomValues` при загрузке, поэтому
+// `react-native-get-random-values` должен импортироваться первым (см.
+// index.js).
 
 const KEYCHAIN_SERVICE = 'com.hybridmessenger.wallet';
 
 const KEYCHAIN_OPTIONS: Keychain.SetOptions = {
   service: KEYCHAIN_SERVICE,
-  // Never synced to iCloud or restored onto another device.
+  // Не синхронизируется с iCloud и не переносится на другое устройство.
   accessible: Keychain.ACCESSIBLE.WHEN_UNLOCKED_THIS_DEVICE_ONLY,
   storage: Keychain.STORAGE_TYPE.AES_GCM_NO_AUTH,
 };
 
-// Either kind of wallet signs the same way.
+// Оба вида кошелька подписывают одинаково.
 export type DeviceWallet = BaseWallet;
 
 let loadingWallet: Promise<DeviceWallet> | null = null;
 // См. «Почему кэш в памяти» выше. Сбрасывается в deleteWallet().
 let cachedWallet: DeviceWallet | null = null;
 
-// The secret is stored as a 12-word recovery phrase (new wallets) or as a bare
-// private key (wallets made before the phrase was kept, which have no phrase).
+// Секрет хранится либо как seed-фраза из 12 слов (новые кошельки), либо как
+// голый приватный ключ (кошельки, созданные до того, как начали хранить фразу;
+// фразы у них нет).
 const PRIVATE_KEY_FORMAT = /^0x[0-9a-fA-F]{64}$/;
 
 const readSecret = async (): Promise<string | null> => {
@@ -73,7 +75,7 @@ const walletFromSecret = (secret: string): DeviceWallet => {
       ? new Wallet(secret)
       : HDNodeWallet.fromPhrase(secret);
   } catch {
-    // Never include the secret in the message.
+    // Секрет в текст ошибки не попадает никогда.
     throw new Error('Stored wallet key is invalid');
   }
 };
@@ -87,7 +89,6 @@ const createAndStoreWallet = async (): Promise<DeviceWallet> => {
   if (await readStoredWallet()) {
     // Перезапись молча уничтожила бы личность пользователя (и доступ ко всем
     // его XMTP-перепискам), поэтому только явная ошибка.
-    // Overwriting would silently destroy the user's identity.
     throw new Error('A wallet already exists on this device');
   }
 
@@ -105,8 +106,8 @@ const createAndStoreWallet = async (): Promise<DeviceWallet> => {
 };
 
 /**
- * Generates a new random wallet, saves its private key to secure storage and
- * returns its address. Throws if a wallet is already stored.
+ * Создаёт новый случайный кошелёк, сохраняет его в keychain и возвращает
+ * адрес. Бросает, если кошелёк уже сохранён.
  */
 export const createNewWallet = async (): Promise<string> => {
   const wallet = await createAndStoreWallet();
@@ -114,8 +115,8 @@ export const createNewWallet = async (): Promise<string> => {
 };
 
 /**
- * Returns the wallet stored on this device, creating one on first launch.
- * Concurrent calls share one request, so only one wallet is ever created.
+ * Возвращает кошелёк этого устройства, при первом запуске создаёт его.
+ * Одновременные вызовы делят один запрос, так что кошелёк создаётся ровно один.
  */
 export const loadWallet = (): Promise<DeviceWallet> => {
   if (cachedWallet) {
@@ -139,8 +140,8 @@ export const loadWallet = (): Promise<DeviceWallet> => {
 };
 
 /**
- * The 12-word recovery phrase, or null for a wallet that was created as a bare
- * private key. Show it only on request and never log or copy it elsewhere.
+ * Seed-фраза из 12 слов или null для кошелька, созданного как голый приватный
+ * ключ. Показывать только по запросу, никогда не логировать и не копировать.
  */
 export const getSeedPhrase = async (): Promise<string | null> => {
   const secret = await readSecret();
@@ -150,7 +151,7 @@ export const getSeedPhrase = async (): Promise<string | null> => {
   return secret;
 };
 
-/** Deletes the stored identity. The next loadWallet() creates a new one. */
+/** Удаляет сохранённую личность. Следующий loadWallet() создаст новую. */
 export const deleteWallet = async (): Promise<void> => {
   // Сначала забываем копию в памяти: даже если keychain не ответит, старая
   // личность не должна использоваться дальше в этом запуске.

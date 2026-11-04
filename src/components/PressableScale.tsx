@@ -12,9 +12,9 @@ import Animated, {
   withTiming,
 } from 'react-native-reanimated';
 
-// The app's button: on press it shrinks slightly and fades, then springs back.
-// The animation runs on the UI thread (Reanimated), so it stays smooth while
-// JS is busy (sending, saving to SQLite).
+// Кнопка приложения: при нажатии чуть сжимается и бледнеет, потом пружинит
+// обратно. Анимация идёт в UI-потоке (Reanimated), поэтому остаётся плавной,
+// пока JS занят (отправка, запись в SQLite).
 
 const AnimatedPressable = Animated.createAnimatedComponent(Pressable);
 
@@ -24,9 +24,8 @@ const SPRING = { damping: 18, stiffness: 320, mass: 0.6 };
 
 export type PressableScaleProps = Omit<PressableProps, 'style'> & {
   style?: StyleProp<ViewStyle>;
-  /** How far it shrinks while pressed (1 = not at all). */
+  /** Насколько сжимается при нажатии (1 — не сжимается). */
   pressedScale?: number;
-  /** Opacity while pressed. */
   pressedOpacity?: number;
 };
 

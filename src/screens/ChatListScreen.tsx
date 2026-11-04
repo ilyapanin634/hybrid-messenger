@@ -7,7 +7,12 @@ import type { NativeStackNavigationProp } from '@react-navigation/native-stack';
 import { Chat, useChatStore } from '../store/useChatStore';
 import type { RootStackParamList } from '../navigation/types';
 import { SAVED_CHAT_ID } from '../store/savedMessages';
-import { BookmarkIcon, ProfileIcon } from '../components/chat/HeaderIcons';
+import {
+  BookmarkIcon,
+  GroupIcon,
+  ProfileIcon,
+} from '../components/chat/HeaderIcons';
+import { groupSize, membersLabel } from '../components/chat/groupLabels';
 import { showChatMenu } from '../components/chat/messageMenu';
 import SwipeableRow from '../components/chat/SwipeableRow';
 import { useTheme, useThemedStyles } from '../theme/useTheme';
@@ -27,7 +32,7 @@ type ChatRowProps = {
   onToggleArchive: (chat: Chat) => void;
 };
 
-// Memoized: a new message in one chat re-renders that row only.
+// Мемоизирован: новое сообщение в одном чате перерисовывает только его строку.
 const ChatRow = React.memo(function ChatRowView({
   item,
   onOpen,
@@ -36,10 +41,11 @@ const ChatRow = React.memo(function ChatRowView({
   const styles = useThemedStyles(createStyles);
   const { colors } = useTheme();
   const isSaved = item.id === SAVED_CHAT_ID;
+  const isGroup = Boolean(item.groupId);
   const row = (
     <PressableScale
       style={styles.chatRow}
-      // A whole row: a gentler press than a button.
+      // Строка целиком: нажатие мягче, чем у кнопки.
       pressedScale={0.98}
       pressedOpacity={0.85}
       onPress={() => onOpen(item.id)}
@@ -53,6 +59,8 @@ const ChatRow = React.memo(function ChatRowView({
       <View style={styles.avatar}>
         {isSaved ? (
           <BookmarkIcon color={colors.onPrimary} notchColor={colors.primary} />
+        ) : isGroup ? (
+          <GroupIcon color={colors.onPrimary} size={30} />
         ) : (
           <Text style={styles.avatarText}>
             {item.name.charAt(0).toUpperCase()}
@@ -60,9 +68,16 @@ const ChatRow = React.memo(function ChatRowView({
         )}
       </View>
       <View style={styles.chatContent}>
-        <Text style={styles.chatName} numberOfLines={1}>
-          {item.name}
-        </Text>
+        <View style={styles.nameRow}>
+          <Text style={styles.chatName} numberOfLines={1}>
+            {item.name}
+          </Text>
+          {isGroup ? (
+            <Text style={styles.groupTag} testID={`group-size-${item.id}`}>
+              {membersLabel(groupSize(item.participants))}
+            </Text>
+          ) : null}
+        </View>
         <Text style={styles.lastMessage} numberOfLines={1}>
           {item.lastMessage || 'No messages yet'}
         </Text>
@@ -79,8 +94,8 @@ const ChatRow = React.memo(function ChatRowView({
   }
   return (
     <SwipeableRow
-      // FlashList recycles rows: a row swiped open for one chat must not stay
-      // open when the view is reused for another, so remount it per chat.
+      // FlashList переиспользует строки: строка, сдвинутая свайпом для одного чата,
+      // не должна остаться открытой, когда её отдадут другому, поэтому перемонтируем по чату.
       key={item.id}
       actionLabel={item.isArchived ? 'Вернуть' : 'Архив'}
       onAction={() => onToggleArchive(item)}
@@ -102,7 +117,7 @@ export default function ChatListScreen() {
     () => allChats.filter(chat => chat.isArchived).length,
     [allChats],
   );
-  // Saved Messages stays pinned above everything else, and is never archived.
+  // «Избранное» всегда закреплено сверху и никогда не архивируется.
   const chats = useMemo(
     () =>
       showArchive
@@ -153,6 +168,16 @@ export default function ChatListScreen() {
             <ProfileIcon color={colors.primary} />
           </PressableScale>
           <PressableScale
+            style={[styles.addButton, styles.profileButton]}
+            onPress={() => navigation.navigate('CreateGroup')}
+            hitSlop={{ top: 8, bottom: 8, left: 8, right: 8 }}
+            accessibilityRole="button"
+            accessibilityLabel="Новая группа"
+            testID="create-group-button"
+          >
+            <GroupIcon color={colors.primary} size={22} />
+          </PressableScale>
+          <PressableScale
             style={styles.addButton}
             onPress={() => navigation.navigate('AddContact')}
             hitSlop={{ top: 8, bottom: 8, left: 8, right: 8 }}
@@ -199,8 +224,8 @@ export default function ChatListScreen() {
         }
         keyExtractor={keyExtractor}
         renderItem={renderChat}
-        // FlashList recycles row views instead of mounting new ones, and
-        // measures rows itself (they grow with the system font size).
+        // FlashList переиспользует строки вместо монтирования новых и сам их измеряет
+        // (высота растёт вместе с системным размером шрифта).
         contentContainerStyle={styles.list}
       />
     </SafeAreaView>
@@ -302,10 +327,20 @@ const createStyles = (c: Palette) =>
       flex: 1,
       marginLeft: 12,
     },
+    nameRow: {
+      flexDirection: 'row',
+      alignItems: 'center',
+    },
     chatName: {
+      flexShrink: 1,
       fontSize: 16,
       fontWeight: '600',
       color: c.text,
+    },
+    groupTag: {
+      marginLeft: 6,
+      fontSize: 12,
+      color: c.textSecondary,
     },
     lastMessage: {
       fontSize: 14,

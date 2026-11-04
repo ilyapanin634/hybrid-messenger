@@ -223,7 +223,7 @@ describe('seed phrase races (audit)', () => {
     );
     const tree = await render();
     await press(tree, 'show-seed');
-    // Tap "reveal", then close before the keychain answers.
+    // Нажимаем «показать» и закрываем окно, пока keychain не ответил.
     let reveal!: Promise<void>;
     await act(async () => {
       reveal = tree.root.findByProps({ testID: 'reveal-seed' }).props.onPress();
@@ -234,7 +234,7 @@ describe('seed phrase races (audit)', () => {
       await reveal;
     });
 
-    // Opening the window again shows the "reveal" step, not the words.
+    // При повторном открытии виден шаг «показать», а не сами слова.
     await press(tree, 'show-seed');
     expect(tree.root.findAllByProps({ testID: 'seed-words' })).toHaveLength(0);
     expect(

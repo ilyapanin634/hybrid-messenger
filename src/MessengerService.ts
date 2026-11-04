@@ -1,10 +1,14 @@
 import { AppState } from 'react-native';
 import {
-  storeReady,
   useChatStore,
+  type Chat,
   type Message,
   type MessageStatus,
 } from './store/useChatStore';
+import { enqueueReceive } from './receiveQueue';
+import { OWN_SENDER_ID, senderMessageId, xmtpMessageId } from './messageIds';
+import { ensureGroupChat } from './MessengerGroups';
+import { receiveReaction } from './MessengerReactions';
 import * as XMTPService from './services/XMTPService';
 import { DatabaseService } from './services/DatabaseService';
 import * as MeshService from './services/MeshService';
@@ -53,11 +57,11 @@ import { SAVED_CHAT_ID } from './store/savedMessages';
 // нового собеседника, пришедшие почти одновременно, иначе создали бы ДВА
 // чата с ним. Очередь также ждёт загрузки стора из SQLite (storeReady).
 //
-// Every message is saved to SQLite and shown in the UI first, then routed:
-// online  -> XMTP, and if XMTP fails (servers down, timeout) -> Bluetooth mesh
-// offline -> Bluetooth mesh (MeshService, end-to-end encrypted)
-// If the mesh fails too (the peer is not nearby), the message is `failed` and
-// goes out over XMTP again when the retry queue runs.
+// Группы и реакции (MessengerGroups.ts, MessengerReactions.ts): сообщение в
+// группу идёт только через XMTP (mesh — 1:1), без интернета — `failed` и
+// повтор через XMTP. Входящее из группы находит свой чат по groupId, а не по
+// отправителю. Реакции не создают чатов и применяются только к сообщениям
+// того чата, откуда пришли.
 
 // Почему 10 секунд: вызовы XMTP SDK не имеют своего таймаута, и при
 // «полуживой» сети (Wi-Fi без интернета, вход в метро) отправка висела бы
@@ -65,28 +69,21 @@ import { SAVED_CHAT_ID } from './store/savedMessages';
 // терпимо для пользователя, после чего пробуем Bluetooth. Таймаут лишь
 // перестаёт ЖДАТЬ: сам вызов может завершиться позже, тогда у получателя
 // окажутся две копии — и одна отбросится по id.
-// How long one XMTP send may take before we give up and try the mesh. XMTP's
-// own calls have no deadline, so a dead connection would otherwise hang.
 export const XMTP_SEND_TIMEOUT_MS = 10_000;
-
-// Свои сообщения помечаются константой 'me', а не своим адресом: адрес
-// меняется при выходе из аккаунта, а 'me' — нет, и экран различает «моё /
-// чужое» без знания текущего кошелька.
-const OWN_SENDER_ID = 'me';
 
 const newMessageId = () =>
   `msg-${Date.now()}-${Math.random().toString(36).slice(2, 10)}`;
 
 const MAX_INCOMING_TEXT = 4096;
 
-// Over Bluetooth a file is split into tiny BLE writes: above this it would
-// take far too long (and media over the mesh is not implemented yet anyway).
+// По Bluetooth файл режется на крошечные BLE-записи: больше этого предела
+// передача шла бы слишком долго (да и медиа по mesh пока не реализованы).
 export const MAX_MESH_MEDIA_BYTES = 100 * 1024;
 
 export const MESH_MEDIA_TOO_LARGE =
   'Файл слишком большой для передачи по Bluetooth. Подключитесь к интернету или Wi-Fi Direct';
 
-/** A file that can't be sent. The message is meant to be shown to the user. */
+/** Файл нельзя отправить. Текст ошибки показывается пользователю. */
 export class MediaSendError extends Error {
   constructor(message: string) {
     super(message);
@@ -100,14 +97,11 @@ const MEDIA_UNREADABLE =
 const describeError = (error: unknown) =>
   error instanceof Error ? error.message : 'unknown error';
 
-/**
- * Records how a send ended. By now the message has already gone out (or
- * failed), so a database error here must not look like a failed send to the
- * caller: it is logged and the in-memory status stays correct.
- */
-// Почему ошибку записи статуса глушим, а не пробрасываем: к этому моменту
-// сообщение УЖЕ ушло в сеть. Если пробросить, ChatScreen решит, что отправка
-// не удалась, вернёт текст в поле ввода — и пользователь отправит дубль.
+// Записывает, чем кончилась отправка. Ошибку записи статуса глушим, а не
+// пробрасываем: к этому моменту сообщение УЖЕ ушло в сеть (или не ушло).
+// Если пробросить, ChatScreen решит, что отправка не удалась, вернёт текст в
+// поле ввода — и пользователь отправит дубль. Ошибка идёт в лог, а статус в
+// памяти остаётся верным.
 const settleStatus = async (
   chatId: string,
   messageId: string,
@@ -137,9 +131,9 @@ const sendViaMesh = async (
     return 'failed';
   }
   try {
-    // 'delivered' or 'queued' (relay_queue: passed on when the peer, or a
-    // phone that can carry it, comes into range). Both count as handed to
-    // the mesh; the retry queue still sends it over XMTP later.
+    // 'delivered' или 'queued' (relay_queue: передастся, когда рядом окажется
+    // собеседник или телефон, готовый его донести). Оба случая считаются
+    // «отдано в mesh»; очередь повторов всё равно потом отправит через XMTP.
     await MeshService.sendMessage(peerAddress, {
       id: message.id,
       text: message.text,
@@ -147,13 +141,13 @@ const sendViaMesh = async (
     });
     return 'mesh';
   } catch (error) {
-    // Log only the reason: never the message text or key material.
+    // В лог только причина: ни текста сообщения, ни ключей.
     console.warn('Mesh send failed:', describeError(error));
     return 'failed';
   }
 };
 
-/** Rejects if `work` takes longer than `ms` (the work itself is not stopped). */
+/** Отклоняется, если `work` дольше `ms` (сама работа не прерывается). */
 const withTimeout = <T>(work: Promise<T>, ms: number): Promise<T> =>
   new Promise<T>((resolve, reject) => {
     const timer = setTimeout(() => reject(new Error('XMTP timeout')), ms);
@@ -169,42 +163,59 @@ const withTimeout = <T>(work: Promise<T>, ms: number): Promise<T> =>
     );
   });
 
+const xmtpTargetOf = (
+  chat: Pick<Chat, 'groupId' | 'peerAddress'> | undefined,
+): XMTPService.XMTPTarget | null =>
+  chat?.groupId
+    ? { kind: 'group', groupId: chat.groupId }
+    : chat?.peerAddress
+    ? { kind: 'dm', address: chat.peerAddress }
+    : null;
+
 const sendViaXMTP = async (
   message: Message,
-  peerAddress: string | undefined,
+  target: XMTPService.XMTPTarget | null,
   timeoutMs?: number,
 ): Promise<MessageStatus> => {
-  if (!peerAddress) {
+  if (!target) {
     console.warn('Chat has no XMTP address; message kept locally');
     return 'failed';
   }
   try {
     const send = async () => {
       const { client } = await XMTPService.initializeXMTP();
-      // The message id travels along, so the receiver can drop this copy if
-      // the same message already reached it over Bluetooth (or over XMTP
-      // later, if a timed-out send still goes through).
-      await XMTPService.sendMessage(
-        client,
-        peerAddress,
-        message.text,
-        message.id,
-      );
+      // Id сообщения едет вместе с ним, чтобы получатель мог отбросить эту
+      // копию, если то же сообщение уже пришло по Bluetooth (или по XMTP
+      // позже, когда отправка после таймаута всё-таки прошла).
+      if (target.kind === 'group') {
+        await XMTPService.sendGroupMessage(
+          client,
+          target.groupId,
+          message.text,
+          message.id,
+        );
+      } else {
+        await XMTPService.sendMessage(
+          client,
+          target.address,
+          message.text,
+          message.id,
+        );
+      }
     };
     await (timeoutMs ? withTimeout(send(), timeoutMs) : send());
     return 'sent';
   } catch (error) {
-    // Log only the reason: never the message text or key material.
+    // В лог только причина: ни текста сообщения, ни ключей.
     console.warn('XMTP send failed:', describeError(error));
     return 'failed';
   }
 };
 
 /**
- * Saves an outgoing message, shows it in the chat, then sends it over XMTP
- * when online (falling back to the mesh if XMTP fails) or hands it to the
- * mesh when offline. Resolves to the final
- * delivery status, which is also written to the store and SQLite.
+ * Сохраняет исходящее, показывает его в чате и отправляет: онлайн — через
+ * XMTP (с откатом на mesh, если XMTP не справился), офлайн — через mesh.
+ * Возвращает итоговый статус, который заодно записан в стор и SQLite.
  */
 export const sendMessage = async (
   chatId: string,
@@ -226,7 +237,7 @@ export const sendMessage = async (
   };
 
   if (chatId === SAVED_CHAT_ID) {
-    // Notes to yourself: stored on the device only, nothing to send.
+    // Заметки себе: только на устройстве, отправлять некуда.
     await store.addMessage(
       chatId,
       { ...message, status: 'sent' },
@@ -235,20 +246,27 @@ export const sendMessage = async (
     return 'sent';
   }
 
-  // Optimistic: the bubble appears at once as `pending`, then it is saved to
-  // SQLite (a failed save takes it off the screen and rejects: nothing is
-  // sent), and only then does it go to the network. The status becomes
-  // `sent` only after XMTP accepted it.
   await store.addMessage(chatId, message, { optimistic: true });
 
-  const peerAddress = store.chats.find(chat => chat.id === chatId)?.peerAddress;
+  const chat = store.chats.find(item => item.id === chatId);
+  const peerAddress = chat?.peerAddress;
   let status: MessageStatus;
-  if (await isOnline()) {
-    status = await sendViaXMTP(message, peerAddress, XMTP_SEND_TIMEOUT_MS);
+  if (chat?.groupId) {
+    // Группы живут только в XMTP: mesh — 1:1. Без сети сообщение ждёт как
+    // `failed` и уйдёт с flushPendingMessages.
+    status = (await isOnline())
+      ? await sendViaXMTP(message, xmtpTargetOf(chat), XMTP_SEND_TIMEOUT_MS)
+      : 'failed';
+  } else if (await isOnline()) {
+    status = await sendViaXMTP(
+      message,
+      xmtpTargetOf(chat),
+      XMTP_SEND_TIMEOUT_MS,
+    );
     if (status === 'failed' && peerAddress) {
-      // XMTP is unreachable: try the phone next to us. MeshService finds out
-      // whether the peer is in range (it only writes to the device whose
-      // signed hello proves it owns the address) and throws if it is not.
+      // XMTP недоступен — пробуем телефон рядом. Рядом ли собеседник, решает
+      // MeshService (пишет только устройству, чей подписанный hello доказывает
+      // владение адресом); не нашёл — бросает ошибку.
       status = await sendViaMesh(message, peerAddress, 'xmtp-failed');
     }
   } else {
@@ -261,29 +279,33 @@ export const sendMessage = async (
 
 const sendMediaViaXMTP = async (
   media: XMTPService.OutgoingMedia,
-  peerAddress: string | undefined,
+  target: XMTPService.XMTPTarget | null,
 ): Promise<MessageStatus> => {
-  if (!peerAddress) {
+  if (!target) {
     console.warn('Chat has no XMTP address; file kept locally');
     return 'failed';
   }
   try {
     const { client } = await XMTPService.initializeXMTP();
-    await XMTPService.sendMediaMessage(client, peerAddress, media);
+    if (target.kind === 'group') {
+      await XMTPService.sendGroupMediaMessage(client, target.groupId, media);
+    } else {
+      await XMTPService.sendMediaMessage(client, target.address, media);
+    }
     return 'sent';
   } catch (error) {
-    // Log only the reason: never file names or contents.
+    // В лог только причина: ни имён файлов, ни содержимого.
     console.warn('XMTP media send failed:', describeError(error));
     return 'failed';
   }
 };
 
 /**
- * Sends a picked file. Rejects with a MediaSendError, before anything is
- * saved, when the file can't go out over the current connection:
- * online -> XMTP (inline attachment, size-limited)
- * offline -> only up to MAX_MESH_MEDIA_BYTES, and the mesh does not carry
- * files yet, so a small file is saved and ends as `failed`.
+ * Отправляет выбранный файл. Если по текущему соединению файл уйти не может,
+ * отклоняется с MediaSendError ещё до сохранения:
+ * онлайн -> XMTP (вложение в сообщении или через IPFS, с лимитом размера);
+ * офлайн -> только до MAX_MESH_MEDIA_BYTES, но mesh пока не возит файлы, так
+ * что маленький файл сохраняется и получает `failed`.
  */
 export const sendMediaMessage = async (
   chatId: string,
@@ -295,7 +317,7 @@ export const sendMediaMessage = async (
   if (!online && picked.size > MAX_MESH_MEDIA_BYTES) {
     throw new MediaSendError(MESH_MEDIA_TOO_LARGE);
   }
-  // Over the inline XMTP limit a file goes encrypted through IPFS.
+  // Сверх лимита вложения XMTP файл идёт зашифрованным через IPFS.
   if (!isSaved && online && picked.size > IPFSService.MAX_IPFS_FILE_BYTES) {
     throw new MediaSendError(
       `Файл слишком большой для отправки (максимум ${Math.floor(
@@ -308,11 +330,11 @@ export const sendMediaMessage = async (
   try {
     media = await persistMedia(picked);
   } catch {
-    // The source is gone (deleted from the gallery) or unreadable.
+    // Исходника уже нет (удалён из галереи) или он не читается.
     throw new MediaSendError(MEDIA_UNREADABLE);
   }
   if (media.size <= 0) {
-    // A copy of an empty or broken file: nothing to send, don't keep it.
+    // Копия пустого или битого файла: отправлять нечего, не храним.
     deleteMedia(media.uri).catch(() => {});
     throw new MediaSendError(MEDIA_UNREADABLE);
   }
@@ -332,10 +354,9 @@ export const sendMediaMessage = async (
   };
 
   try {
-    // Optimistic, like text: shown at once, saved, then sent.
     await store.addMessage(chatId, message, { optimistic: true });
   } catch (error) {
-    // Nothing references the copy, so don't leave it on disk.
+    // На копию никто не ссылается — не оставляем её на диске.
     deleteMedia(media.uri).catch(() => {});
     throw error;
   }
@@ -343,7 +364,7 @@ export const sendMediaMessage = async (
     return 'sent';
   }
 
-  const peerAddress = store.chats.find(chat => chat.id === chatId)?.peerAddress;
+  const target = xmtpTargetOf(store.chats.find(chat => chat.id === chatId));
   let status: MessageStatus;
   if (online) {
     status = await sendMediaViaXMTP(
@@ -353,7 +374,7 @@ export const sendMediaMessage = async (
         mime: media.mime,
         size: media.size,
       },
-      peerAddress,
+      target,
     );
   } else {
     console.warn('Sending files over the mesh is not supported yet');
@@ -364,16 +385,10 @@ export const sendMediaMessage = async (
   return status;
 };
 
-/**
- * The id under which a message is stored when it carries the id its sender's
- * app gave it, whichever way it arrived (Bluetooth or XMTP). The "mesh-"
- * prefix is historical. The sender's address is part of it, so one peer can't
- * overwrite another's messages by reusing an id.
- */
-export const senderMessageId = (from: string, id: string) =>
-  `mesh-${from.toLowerCase()}-${id}`;
+// Реэкспорт: вызывающий код и тесты берут его отсюда.
+export { senderMessageId };
 
-/** True if this message is already stored (in memory or in SQLite). */
+/** true, если сообщение уже сохранено (в памяти или в SQLite). */
 const isStored = async (chatId: string | undefined, id: string) => {
   if (
     chatId &&
@@ -387,9 +402,19 @@ const isStored = async (chatId: string | undefined, id: string) => {
 const shortAddress = (address: string) =>
   `${address.slice(0, 6)}…${address.slice(-4)}`;
 
+/** Личный чат с `address` (групповой никогда не подходит). */
+const findDirectChat = (address: string) =>
+  useChatStore
+    .getState()
+    .chats.find(
+      item =>
+        !item.groupId &&
+        item.peerAddress?.toLowerCase() === address.toLowerCase(),
+    );
+
 /**
- * Stores a message that arrived over the mesh. The sender's address comes
- * from their verified signature, not from anything they claim in the payload.
+ * Сохраняет сообщение, пришедшее по mesh. Адрес отправителя берётся из
+ * проверенной подписи, а не из того, что он заявляет в самом пакете.
  */
 export const receiveMeshMessage = async (
   incoming: MeshService.IncomingMeshMessage,
@@ -402,14 +427,10 @@ export const receiveMeshMessage = async (
   ) {
     return;
   }
-  // Namespaced by sender so a peer can't overwrite someone else's message.
+  // С адресом отправителя в id, чтобы собеседник не перезаписал чужое сообщение.
   const id = senderMessageId(incoming.from, incoming.id);
 
-  let chat = useChatStore
-    .getState()
-    .chats.find(
-      item => item.peerAddress?.toLowerCase() === incoming.from.toLowerCase(),
-    );
+  let chat = findDirectChat(incoming.from);
   if (!chat) {
     chat = await useChatStore
       .getState()
@@ -417,7 +438,7 @@ export const receiveMeshMessage = async (
   }
 
   if (await isStored(chat.id, id)) {
-    // Duplicate or replayed frame, or the same message already arrived by XMTP.
+    // Дубль или повтор кадра, либо то же сообщение уже пришло по XMTP.
     return;
   }
 
@@ -429,49 +450,28 @@ export const receiveMeshMessage = async (
     // Время — НАШЕ, а не из пакета: по Bluetooth нет доверенного времени, и
     // собеседник мог бы «задним числом» вставить сообщение в середину
     // истории или поднять его наверх.
-    // Our clock, not the sender's: a peer can't backdate or reorder history.
     timestamp: Date.now(),
     status: 'mesh',
   });
-  // Not awaited: a slow permission prompt must not hold up the receive queue.
+  // Без await: долгий запрос разрешения не должен держать очередь приёма.
   notifyNewMessage(chat.id, chat.name).catch(() => {});
 };
 
-// Incoming messages (mesh and XMTP) are stored one at a time, so two messages
-// from a new sender can't create two chats.
-let receiveQueue: Promise<void> = Promise.resolve();
-
-// Resolves once this job has run (never rejects).
-const enqueueReceive = (job: () => Promise<void>): Promise<void> => {
-  // Nothing is stored before the store has loaded SQLite: its hydrate()
-  // would replace (and so hide) what was added meanwhile.
-  receiveQueue = receiveQueue
-    .then(() => storeReady)
-    .then(job)
-    .catch(error => {
-      console.warn(
-        'Failed to store an incoming message:',
-        describeError(error),
-      );
-    });
-  return receiveQueue;
-};
-
-/** Starts advertising and receiving over Bluetooth. Call once at startup. */
+/** Запускает рекламу и приём по Bluetooth. Вызывать один раз при старте. */
 export const startMesh = (): Promise<void> =>
   MeshService.start(message => {
     enqueueReceive(() => receiveMeshMessage(message));
   });
 
 // ---------------------------------------------------------------------------
-// Incoming XMTP messages
+// Входящие XMTP
 
 const MAX_XMTP_TEXT = 16384;
-// base64 of the largest inline attachment we would ever send, with slack.
+// base64 самого большого вложения, которое мы сами могли бы отправить, с запасом.
 const MAX_INCOMING_ATTACHMENT_BASE64 =
   Math.ceil((XMTPService.MAX_INLINE_ATTACHMENT_BYTES * 4) / 3) + 8;
 
-// A sender controls the MIME type; keep only something that looks like one.
+// MIME-тип задаёт отправитель; оставляем только то, что на него похоже.
 const MIME_FORMAT = /^[\w.+-]{1,64}\/[\w.+-]{1,64}$/;
 const safeMime = (mime: string) =>
   MIME_FORMAT.test(mime) ? mime : 'application/octet-stream';
@@ -480,7 +480,7 @@ const base64Bytes = (data: string) =>
   Math.floor((data.length * 3) / 4) -
   (data.endsWith('==') ? 2 : data.endsWith('=') ? 1 : 0);
 
-/** Saves an IPFS file's bytes; on failure a text note takes its place. */
+/** Сохраняет файл из IPFS; при неудаче вместо него остаётся текстовая пометка. */
 const fetchIPFSFile = async (
   message: Message,
   file: NonNullable<XMTPService.IncomingXMTPMessage['ipfsFile']>,
@@ -508,17 +508,17 @@ const fetchIPFSFile = async (
 };
 
 export type ReceiveOptions = {
-  // From syncHistory(): no notification, no unread count.
+  // Из syncHistory(): без уведомления и без счётчика непрочитанных.
   history?: boolean;
 };
 
 /**
- * Stores a message that arrived over XMTP. The sender's address comes from
- * XMTP's own identity data. Creates the chat on first contact and drops
- * duplicates (XMTP can deliver a message again after a restart). Inline
- * attachments are kept as they came; IPFS files are downloaded from the
- * gateway by CID and decrypted; other remote attachments are not downloaded.
- * Messages from history may be our own (`incoming.own`).
+ * Сохраняет сообщение, пришедшее по XMTP. Адрес отправителя — из данных
+ * идентичности самого XMTP. При первом контакте создаёт чат, дубли отбрасывает
+ * (после перезапуска XMTP может доставить сообщение повторно). Вложения в
+ * сообщении сохраняются как пришли; файлы IPFS скачиваются со шлюза по CID и
+ * расшифровываются; прочие удалённые вложения не скачиваются. Сообщения из
+ * истории могут быть нашими собственными (`incoming.own`).
  */
 export const receiveXMTPMessage = async (
   incoming: XMTPService.IncomingXMTPMessage,
@@ -531,20 +531,43 @@ export const receiveXMTPMessage = async (
     return;
   }
   const own = options.history === true && incoming.own === true;
-  // A message that carries its sender's id is stored under that id, so a copy
-  // that also came (or comes) over Bluetooth is recognised. Our own ones keep
-  // the id this app gave them, which is what they are stored under locally.
+
+  // Группа: чат ищем по id группы, а не по отправителю. Чат группы создаётся
+  // (или обновляется — название, участники) из данных самой сети XMTP.
+  if (incoming.groupUpdate) {
+    if (incoming.groupId) {
+      await ensureGroupChat(incoming.groupId, { refresh: true });
+    }
+    return;
+  }
+  if (incoming.reaction) {
+    // Реакция никогда не создаёт чат: ей нужно сообщение, к которому она относится.
+    const target = incoming.groupId
+      ? useChatStore
+          .getState()
+          .chats.find(item => item.groupId === incoming.groupId)
+      : findDirectChat(incoming.from);
+    if (target) {
+      const { address } = await XMTPService.initializeXMTP();
+      await receiveReaction(target, incoming, address, own);
+    }
+    return;
+  }
+
+  // Сообщение с id от отправителя хранится под этим id, чтобы узнать копию,
+  // пришедшую (или которая придёт) по Bluetooth. Наши собственные сохраняют
+  // id, выданный этим приложением, — под ним они и лежат локально.
   const id = incoming.senderMessageId
     ? own
       ? incoming.senderMessageId
       : senderMessageId(incoming.from, incoming.senderMessageId)
-    : `xmtp-${incoming.id}`;
+    : xmtpMessageId(incoming.id);
 
-  let chat = useChatStore
-    .getState()
-    .chats.find(
-      item => item.peerAddress?.toLowerCase() === incoming.from.toLowerCase(),
-    );
+  let chat = incoming.groupId
+    ? useChatStore
+        .getState()
+        .chats.find(item => item.groupId === incoming.groupId)
+    : findDirectChat(incoming.from);
   if (await isStored(chat?.id, id)) {
     return;
   }
@@ -553,7 +576,7 @@ export const receiveXMTPMessage = async (
     id,
     text: '',
     senderId: own ? OWN_SENDER_ID : incoming.from,
-    // The network's send time, but never in the future.
+    // Время отправки из сети, но не из будущего.
     timestamp: Math.min(incoming.sentAt, Date.now()),
     status: 'sent',
   };
@@ -583,7 +606,7 @@ export const receiveXMTPMessage = async (
     }
   } else if (incoming.ipfsFile) {
     if (options.history) {
-      // History can hold thousands of files: none are fetched in bulk.
+      // В истории могут быть тысячи файлов — массово ничего не качаем.
       message.text = `Вложение «${safeFileName(
         incoming.ipfsFile.name,
       )}» из истории не загружено`;
@@ -598,7 +621,10 @@ export const receiveXMTPMessage = async (
     return;
   }
 
-  if (!chat) {
+  if (incoming.groupId) {
+    // Заодно дозаполняет групповой чат, созданный без данных из сети.
+    chat = await ensureGroupChat(incoming.groupId);
+  } else if (!chat) {
     chat = await useChatStore
       .getState()
       .createChat(shortAddress(incoming.from), incoming.from);
@@ -618,24 +644,19 @@ export const receiveXMTPMessage = async (
     throw error;
   }
   if (!options.history) {
-    // Not awaited: a slow permission prompt must not hold up the receive queue.
+    // Без await: долгий запрос разрешения не должен держать очередь приёма.
     notifyNewMessage(chat.id, chat.name).catch(() => {});
   }
 };
 
 let stopXMTPStream: (() => void) | null = null;
 let startingXMTPStream = false;
-// Bumped by every stopReceivingXMTP(), so a start that was still in flight
-// when the phone went offline (or to the background) can tell it was cancelled
-// and shuts its stream down instead of leaving it running.
 // «Эпоха» вместо флага: старт стрима асинхронный (инициализация, сеть), и
 // пока он идёт, телефон мог уйти офлайн или в фон. Каждая остановка
 // увеличивает эпоху; запуск, обнаружив, что эпоха сменилась, сам закрывает
 // только что открытый стрим, а не оставляет его работать «в никуда».
 let xmtpStreamEpoch = 0;
 
-// Where catch-up starts: just after the newest message we already have that
-// arrived over XMTP (incoming, status `sent`; mesh ones are `mesh`).
 // Догон после перерыва начинается с самого нового ВХОДЯЩЕГО сообщения со
 // статусом sent (так помечаются пришедшие по XMTP). Свои и mesh-сообщения
 // сюда не годятся: свои — с нашим временем, а mesh — с временем получения,
@@ -656,7 +677,7 @@ const newestXMTPTimestamp = (): number => {
   return newest;
 };
 
-/** Starts receiving XMTP messages. Needs internet; safe to call repeatedly. */
+/** Запускает приём XMTP. Нужен интернет; повторный вызов безопасен. */
 export const startReceivingXMTP = async (): Promise<void> => {
   if (stopXMTPStream || startingXMTPStream) {
     return;
@@ -671,7 +692,7 @@ export const startReceivingXMTP = async (): Promise<void> => {
       newestXMTPTimestamp(),
     );
     if (epoch !== xmtpStreamEpoch) {
-      // Stopped while starting (connection lost, app backgrounded).
+      // Остановили во время старта (пропала сеть, приложение ушло в фон).
       stop();
     } else {
       stopXMTPStream = stop;
@@ -679,9 +700,9 @@ export const startReceivingXMTP = async (): Promise<void> => {
   } catch (error) {
     console.warn('Could not start receiving over XMTP:', describeError(error));
     if (epoch === xmtpStreamEpoch) {
-      // Still wanted (nothing stopped it meanwhile). Without a retry the app
-      // would stay deaf until the next connectivity or foreground change,
-      // e.g. after a short XMTP outage right at startup.
+      // Приём всё ещё нужен (его никто не остановил). Без повтора приложение
+      // оглохло бы до следующей смены сети или выхода на передний план,
+      // например после короткого сбоя XMTP прямо на старте.
       scheduleXMTPRetry();
     }
   } finally {
@@ -689,7 +710,6 @@ export const startReceivingXMTP = async (): Promise<void> => {
   }
 };
 
-// How long to wait before trying to open the XMTP stream again.
 export const XMTP_RETRY_MS = 15_000;
 let xmtpRetryTimer: ReturnType<typeof setTimeout> | null = null;
 
@@ -699,10 +719,10 @@ const scheduleXMTPRetry = () => {
   }
   xmtpRetryTimer = setTimeout(() => {
     xmtpRetryTimer = null;
-    // Re-checks online + foreground: offline or backgrounded, it stops instead.
+    // Заново проверяет сеть и передний план: офлайн или в фоне — останавливает.
     applyConnectivity();
   }, XMTP_RETRY_MS);
-  // Node (tests) only: don't keep the process alive for this timer.
+  // Только для Node (тесты): этот таймер не должен держать процесс.
   (xmtpRetryTimer as { unref?: () => void }).unref?.();
 };
 
@@ -717,10 +737,10 @@ export const stopReceivingXMTP = (): void => {
 };
 
 // ---------------------------------------------------------------------------
-// History sync (a wallet restored from its seed phrase)
+// Синхронизация истории (кошелёк, восстановленный из seed-фразы)
 
-// Anything that shows this device already has its own history. The seeded
-// demo chats (senders "user-…", ids "msg-1…3") don't count.
+// Признаки того, что у устройства уже есть своя история. Демо-чаты
+// (отправители "user-…", id "msg-1…3") не в счёт.
 const hasLocalHistory = (): boolean =>
   Object.values(useChatStore.getState().messages).some(list =>
     list.some(
@@ -734,13 +754,14 @@ const hasLocalHistory = (): boolean =>
 let syncingHistory: Promise<void> | null = null;
 
 /**
- * Pulls the wallet's whole XMTP history into SQLite and the store, once per
- * wallet on this device. That is the case of a wallet restored from its seed
- * phrase onto an empty app. A device that already has its own messages is
- * only marked as synced: pulling history there would add copies of files it
- * sent (those carry no id of ours to match). Messages go through the same
- * receive queue and duplicate checks as live ones, without notifications or
- * unread counts. A failed sync is retried on the next connection.
+ * Затягивает всю XMTP-историю кошелька в SQLite и стор — один раз на кошелёк
+ * на этом устройстве. Это случай кошелька, восстановленного из seed-фразы в
+ * пустое приложение. Устройство, где уже есть свои сообщения, только
+ * помечается как синхронизированное: история добавила бы копии отправленных
+ * с него файлов (у них нет нашего id для сверки). Сообщения идут через ту же
+ * очередь приёма и проверку дублей, что и живые, но без уведомлений и
+ * счётчика непрочитанных. Неудачная синхронизация повторится при следующем
+ * подключении.
  */
 export const syncHistoryIfNeeded = (): Promise<void> => {
   syncingHistory ??= (async () => {
@@ -765,9 +786,9 @@ export const syncHistoryIfNeeded = (): Promise<void> => {
 };
 
 // ---------------------------------------------------------------------------
-// Retrying unsent messages when the internet comes back
+// Повтор неотправленного, когда возвращается интернет
 
-// Files over the IPFS limit can never go out: skip them.
+// Файлы больше лимита IPFS не уйдут никогда — пропускаем их.
 // Повторяем и `failed`, и `mesh`: у Bluetooth нет подтверждения доставки,
 // так что `mesh` значит лишь «отдали в радио/в очередь». XMTP-копия
 // гарантирует доставку, а дубль получатель отбросит.
@@ -783,20 +804,25 @@ const flushOnce = async (): Promise<void> => {
     return;
   }
   const { chats, messages } = useChatStore.getState();
-  const queue: { chatId: string; peerAddress: string; message: Message }[] = [];
+  const queue: {
+    chatId: string;
+    target: XMTPService.XMTPTarget;
+    message: Message;
+  }[] = [];
   for (const chat of chats) {
-    if (chat.id === SAVED_CHAT_ID || !chat.peerAddress) {
+    const target = xmtpTargetOf(chat);
+    if (chat.id === SAVED_CHAT_ID || !target) {
       continue;
     }
     for (const message of messages[chat.id] ?? []) {
       if (canRetry(message)) {
-        queue.push({ chatId: chat.id, peerAddress: chat.peerAddress, message });
+        queue.push({ chatId: chat.id, target, message });
       }
     }
   }
   queue.sort((a, b) => a.message.timestamp - b.message.timestamp);
 
-  for (const { chatId, peerAddress, message } of queue) {
+  for (const { chatId, target, message } of queue) {
     const status = message.mediaUrl
       ? await sendMediaViaXMTP(
           {
@@ -805,23 +831,22 @@ const flushOnce = async (): Promise<void> => {
             mime: message.mediaMime ?? 'application/octet-stream',
             size: message.mediaSize ?? 0,
           },
-          peerAddress,
+          target,
         )
-      : await sendViaXMTP(message, peerAddress);
+      : await sendViaXMTP(message, target);
     if (status !== message.status) {
       await settleStatus(chatId, message.id, status);
     }
-    if (status === 'sent' && !message.mediaUrl) {
-      // It went out over XMTP: no need to keep it in the Bluetooth relay
-      // queue any more.
+    if (status === 'sent' && !message.mediaUrl && target.kind === 'dm') {
+      // Ушло через XMTP — в очереди ретрансляции Bluetooth больше не нужно.
       try {
         await MeshService.forgetQueuedMessage(message.id);
       } catch {
-        // Best effort: the peer drops a late mesh copy by id anyway.
+        // По возможности: опоздавшую mesh-копию получатель всё равно отбросит по id.
       }
     }
     if (status === 'failed' && !(await isOnline())) {
-      // The connection dropped again: keep the rest for next time.
+      // Сеть снова пропала — остальное оставляем на следующий раз.
       return;
     }
   }
@@ -831,11 +856,11 @@ let flushing: Promise<void> | null = null;
 let flushAgain = false;
 
 /**
- * Sends your own messages that are `failed` or only handed to Bluetooth
- * (`mesh`, which has no delivery receipt) over XMTP, oldest first. Does
- * nothing while offline. Calls made while a flush runs share it; if one
- * arrives mid-flush (the connection came back again), the flush runs once
- * more afterwards, because its queue was built before that.
+ * Отправляет через XMTP, от старых к новым, свои сообщения со статусом
+ * `failed` или только отданные в Bluetooth (`mesh`, у которого нет
+ * подтверждения доставки). Офлайн ничего не делает. Вызовы во время идущего
+ * прогона разделяют его; если вызов пришёл посреди прогона (сеть снова
+ * вернулась), после него будет ещё один, потому что очередь собрана раньше.
  */
 export const flushPendingMessages = (): Promise<void> => {
   if (flushing) {
@@ -862,13 +887,11 @@ let appStateSubscription: { remove: () => void } | null = null;
 let networkOnline = false;
 let inForeground = true;
 
-// Receiving over XMTP and the Bluetooth radio run only while the app is in the
-// foreground (the mesh has no background mode, and a stream kept open in the
-// background only drains the battery). Coming back, XMTP replays what it
-// missed (see listenForMessages).
-// В фоне всё выключаем намеренно: держать XMTP-стрим и BLE-рекламу без
-// пользователя — расход батареи, а iOS всё равно приостановит процесс.
-// При возврате догон XMTP восстановит пропущенное.
+// Приём XMTP и Bluetooth работают только на переднем плане. В фоне всё
+// выключаем намеренно: у mesh нет фонового режима, а держать XMTP-стрим и
+// BLE-рекламу без пользователя — расход батареи, да и iOS всё равно
+// приостановит процесс. При возврате догон XMTP восстановит пропущенное
+// (см. listenForMessages).
 const applyConnectivity = () => {
   if (networkOnline && inForeground) {
     startReceivingXMTP()
@@ -881,16 +904,16 @@ const applyConnectivity = () => {
 };
 
 /**
- * Starts everything that runs in the background: Bluetooth, and a connectivity
- * watcher that starts XMTP receiving and the retry of unsent messages whenever
- * the phone is online (and stops receiving when it goes offline). Both pause
- * while the app is not in the foreground.
+ * Запускает всё фоновое: Bluetooth и наблюдение за сетью, которое при
+ * появлении интернета включает приём XMTP и повтор неотправленного (а при
+ * пропаже — выключает приём). И то и другое на паузе, пока приложение не на
+ * переднем плане.
  */
 export const startServices = (): void => {
   inForeground = AppState.currentState !== 'background';
   if (inForeground) {
     startMesh().catch(() => console.warn('Mesh networking is unavailable'));
-    // Asked now, in the foreground: the system dialog can't show later.
+    // Спрашиваем сейчас, на переднем плане: позже системный диалог не покажется.
     initNotifications().catch(() => {});
   }
   unsubscribeNetwork ??= subscribeToOnline(state => {

@@ -21,8 +21,8 @@ type AddContactScreenProps = NativeStackScreenProps<
   'AddContact'
 >;
 
-// Returns the EIP-55 checksummed address, or null if `input` isn't a valid
-// Ethereum address. Purely local: nothing is looked up on the network.
+// Возвращает адрес с контрольной суммой EIP-55 или null, если `input` не
+// валидный Ethereum-адрес. Только локально: в сеть ничего не уходит.
 export const normalizePeerAddress = (input: string): string | null => {
   const trimmed = input.trim();
   if (!isAddress(trimmed)) {
@@ -44,8 +44,8 @@ export default function AddContactScreen({
   const [name, setName] = useState('');
   const [error, setError] = useState<string | null>(null);
   const [saving, setSaving] = useState(false);
-  // `saving` is state, so a second tap in the same frame still sees false and
-  // would create the same contact twice. A ref changes synchronously.
+  // `saving` — это state, поэтому второй тап в том же кадре всё ещё видит false
+  // и создал бы тот же контакт дважды. Ref меняется синхронно.
   const submitting = useRef(false);
 
   const canSubmit = address.trim().length > 0 && !saving;
@@ -62,8 +62,8 @@ export default function AddContactScreen({
       return;
     }
 
-    // Read the store now, not the render's `chats`: a chat may have been
-    // created since (an incoming message from this address).
+    // Читаем стор сейчас, а не `chats` из рендера: чат мог появиться с тех пор
+    // (входящее сообщение с этого адреса).
     const existing = useChatStore
       .getState()
       .chats.find(

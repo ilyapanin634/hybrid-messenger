@@ -1,7 +1,7 @@
 import type { Message } from '../../store/useChatStore';
 
-// Pure helpers for laying out a conversation: date separators, sender groups,
-// time labels and avatar colors. No rendering, no network.
+// Чистые функции раскладки переписки: разделители по датам, группы по
+// отправителю, подписи времени и цвета аватаров. Без отрисовки и без сети.
 
 export const OWN_SENDER_ID = 'me';
 
@@ -12,9 +12,9 @@ export type MessageItem = {
   key: string;
   message: Message;
   isMine: boolean;
-  // Position inside a run of consecutive messages from the same sender on the
-  // same day: bubbles in a run share a tighter corner on the sender's side,
-  // and only the last one shows the avatar.
+  // Место в серии подряд идущих сообщений одного отправителя за один день:
+  // у пузырей серии угол со стороны отправителя острее, а аватар показывает
+  // только последний.
   isFirstInGroup: boolean;
   isLastInGroup: boolean;
 };
@@ -38,7 +38,7 @@ const MONTHS = [
 
 const pad = (value: number) => String(value).padStart(2, '0');
 
-/** 24-hour local time, e.g. "09:05". */
+/** Локальное время в 24-часовом формате, например "09:05". */
 export const formatTime = (timestamp: number): string => {
   const date = new Date(timestamp);
   return `${pad(date.getHours())}:${pad(date.getMinutes())}`;
@@ -52,7 +52,7 @@ const startOfDay = (timestamp: number) => {
 
 const isSameDay = (a: number, b: number) => startOfDay(a) === startOfDay(b);
 
-/** "Today", "Yesterday", "October 12", or "October 12, 2024" for past years. */
+/** "Today", "Yesterday", "October 12" или "October 12, 2024" для прошлых лет. */
 export const formatDayLabel = (timestamp: number, now = Date.now()): string => {
   if (isSameDay(timestamp, now)) {
     return 'Today';
@@ -70,9 +70,9 @@ export const formatDayLabel = (timestamp: number, now = Date.now()): string => {
 };
 
 /**
- * Turns a chat's messages (oldest first) into list rows: a date chip before
- * the first message of each calendar day, then the messages with their
- * position in their sender group.
+ * Превращает сообщения чата (от старых к новым) в строки списка: чип с датой
+ * перед первым сообщением каждого дня, затем сами сообщения с их позицией в
+ * группе отправителя.
  */
 export const buildChatItems = (
   messages: Message[],
@@ -107,7 +107,7 @@ export const buildChatItems = (
   return items;
 };
 
-// Blues and cool accents that sit well next to the white/blue theme.
+// Синие и холодные оттенки, которые смотрятся рядом с бело-синей темой.
 export const AVATAR_COLORS = [
   '#1877F2',
   '#1565C0',
@@ -119,8 +119,8 @@ export const AVATAR_COLORS = [
   '#7E57C2',
 ];
 
-/** Stable color for an address or name (FNV-1a hash, case-insensitive). */
-/* eslint-disable no-bitwise -- the hash needs 32-bit integer math */
+/** Стабильный цвет для адреса или имени (хеш FNV-1a, без учёта регистра). */
+/* eslint-disable no-bitwise -- хешу нужна 32-битная целочисленная арифметика */
 export const avatarColor = (seed: string): string => {
   let hash = 0x811c9dc5;
   for (const char of seed.toLowerCase()) {
@@ -131,7 +131,7 @@ export const avatarColor = (seed: string): string => {
 };
 /* eslint-enable no-bitwise */
 
-/** First character after "0x" for an address, else the first letter of the name. */
+/** Для адреса — первый символ после "0x", иначе первая буква имени. */
 export const avatarLetter = (address: string | undefined, name: string) => {
   const source = address?.replace(/^0x/i, '') || name;
   return (source.trim().charAt(0) || '?').toUpperCase();

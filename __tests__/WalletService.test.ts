@@ -12,8 +12,8 @@ const keychainMock = Keychain as typeof Keychain & { __resetStore: () => void };
 const ADDRESS_FORMAT = /^0x[0-9a-fA-F]{40}$/;
 
 beforeEach(async () => {
-  // A new "launch": the module keeps the loaded wallet in memory (see
-  // WalletService), and deleteWallet() is what forgets it.
+  // Новый «запуск»: модуль держит загруженный кошелёк в памяти (см.
+  // WalletService), и забывает его только deleteWallet().
   await deleteWallet();
   keychainMock.__resetStore();
   jest.clearAllMocks();

@@ -34,7 +34,7 @@ export default function ProfileScreen({ navigation }: ProfileScreenProps) {
   const [address, setAddress] = useState<string | null>(null);
   const [copied, setCopied] = useState(false);
   const [seedOpen, setSeedOpen] = useState(false);
-  // null: hidden. string: the phrase. false: this wallet has no phrase.
+  // null — скрыта, string — сама фраза, false — у этого кошелька фразы нет.
   const [seed, setSeed] = useState<string | false | null>(null);
   const [signingOut, setSigningOut] = useState(false);
   const copiedTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
@@ -65,8 +65,8 @@ export default function ProfileScreen({ navigation }: ProfileScreenProps) {
       return;
     }
     await Clipboard.setStringAsync(address);
-    // The screen may have closed while the clipboard call ran: a timer set
-    // now would never be cleared.
+    // Экран мог закрыться, пока шло обращение к буферу обмена: таймер, заведённый
+    // сейчас, уже никто не очистит.
     if (!mounted.current) {
       return;
     }
@@ -77,9 +77,9 @@ export default function ProfileScreen({ navigation }: ProfileScreenProps) {
     copiedTimer.current = setTimeout(() => setCopied(false), COPIED_MS);
   };
 
-  // Bumped whenever the seed window closes. The keychain read is async: if the
-  // window was closed (or the screen left) before it answered, the phrase
-  // must not land in state afterwards and sit in memory, hidden.
+  // Увеличивается при каждом закрытии окна с seed-фразой. Чтение из keychain
+  // асинхронное: если окно закрыли (или ушли с экрана) до ответа, фраза не должна
+  // потом попасть в state и висеть в памяти скрытой.
   const seedRequest = useRef(0);
 
   const revealSeed = async () => {
@@ -97,7 +97,7 @@ export default function ProfileScreen({ navigation }: ProfileScreenProps) {
   };
 
   const closeSeed = () => {
-    // Drop the phrase from memory as soon as the window closes.
+    // Убираем фразу из памяти сразу, как только окно закрылось.
     seedRequest.current += 1;
     setSeed(null);
     setSeedOpen(false);

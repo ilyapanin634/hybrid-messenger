@@ -3,12 +3,14 @@ import NetInfo, {
   type NetInfoState,
 } from '@react-native-community/netinfo';
 
-// By default NetInfo pings clients3.google.com to confirm internet access (on
-// iOS it always does). The app must not talk to anything except XMTP, so rely
-// on the OS's own connectivity report instead.
+// По умолчанию NetInfo проверяет доступ в интернет запросом к
+// clients3.google.com (на iOS всегда). Приложение не должно ходить никуда,
+// кроме XMTP, поэтому доверяем отчёту самой ОС о подключении.
 NetInfo.configure({ reachabilityShouldRun: () => false });
 
-/** With reachability checks off, iOS reports `null` here: trust isConnected. */
+/**
+ * Без проверок reachability iOS отдаёт здесь `null`, поэтому верим isConnected.
+ */
 export const isOnlineState = (
   state: Pick<NetInfoState, 'isConnected' | 'isInternetReachable'>,
 ): boolean => state.isConnected === true && state.isInternetReachable !== false;
@@ -16,7 +18,9 @@ export const isOnlineState = (
 export const isOnline = async (): Promise<boolean> =>
   isOnlineState(await NetInfo.fetch());
 
-/** Calls `listener` with the current state and again on every change. */
+/**
+ * Вызывает `listener` сразу с текущим состоянием и потом на каждое изменение.
+ */
 export const subscribeToOnline = (
   listener: (online: boolean) => void,
 ): (() => void) =>

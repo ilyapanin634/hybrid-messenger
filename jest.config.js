@@ -1,8 +1,8 @@
 module.exports = {
   preset: '@react-native/jest-preset',
-  // FlashList measures its parent natively; this gives it a fixed size.
+  // FlashList меряет родителя нативно; под Jest это даёт ему фиксированный размер.
   setupFiles: ['<rootDir>/node_modules/@shopify/flash-list/jestSetup.js'],
-  // Reanimated 4 / worklets: resolve their web (non-native) code under Jest.
+  // Reanimated 4 / worklets: под Jest подключаем их web-код (не нативный).
   resolver: '<rootDir>/node_modules/react-native-reanimated/jest/resolver.js',
   testPathIgnorePatterns: [
     '/node_modules/',
@@ -41,6 +41,8 @@ module.exports = {
       '<rootDir>/__mocks__/react-native-haptic-feedback.ts',
     '^@react-native-community/blur$':
       '<rootDir>/__mocks__/react-native-community-blur.tsx',
+    '^react-native-geolocation-service$':
+      '<rootDir>/__mocks__/react-native-geolocation-service.ts',
     '^rn-emoji-keyboard$': '<rootDir>/__mocks__/rn-emoji-keyboard.tsx',
     '/ble/peripheralEvents$': '<rootDir>/__mocks__/peripheralEvents.ts',
     '^@react-native-community/netinfo$':

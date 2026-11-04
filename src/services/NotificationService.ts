@@ -5,13 +5,13 @@ import notifee, {
   AuthorizationStatus,
 } from '@notifee/react-native';
 
-// Local notifications only: there is no push server. A notification can only
-// appear while the app's process is still alive in the background and
-// receives a message. In practice MessengerService stops XMTP and Bluetooth
-// when the app goes to the background, so this covers what arrives in the
-// moment before that (and iOS `inactive`), not a closed app.
+// Только локальные уведомления: push-сервера нет. Уведомление появится, лишь
+// пока процесс приложения ещё жив в фоне и получает сообщение. На деле
+// MessengerService при уходе в фон останавливает XMTP и Bluetooth, так что
+// сюда попадает только то, что пришло за мгновение до этого (и в iOS
+// `inactive`), но не в закрытое приложение.
 //
-// The notification never contains the message text, only who it is from.
+// Текста сообщения в уведомлении нет никогда, только от кого оно.
 
 export const CHANNEL_ID = 'messages';
 const MAX_NAME_LENGTH = 64;
@@ -19,9 +19,9 @@ const MAX_NAME_LENGTH = 64;
 let prepared: Promise<boolean> | null = null;
 
 /**
- * Asks for permission (Android 13+, iOS) and creates the Android channel.
- * Call it while the app is in the foreground, so the system dialog can show.
- * Resolves to whether notifications may be shown. Never throws.
+ * Запрашивает разрешение (Android 13+, iOS) и создаёт канал на Android.
+ * Вызывать, пока приложение на экране, иначе системный диалог не покажется.
+ * Возвращает, можно ли показывать уведомления. Не бросает.
  */
 export const initNotifications = (): Promise<boolean> => {
   prepared ??= (async () => {
@@ -46,8 +46,8 @@ export const initNotifications = (): Promise<boolean> => {
   return prepared;
 };
 
-// The name is a local label (a short address or what the user typed), but
-// keep it short and printable all the same.
+// Имя — локальная подпись (короткий адрес или то, что ввёл пользователь), но
+// всё равно держим его коротким и без управляющих символов.
 const displayName = (name: string): string => {
   // eslint-disable-next-line no-control-regex
   const clean = name.replace(/[\u0000-\u001f\u007f]/g, ' ').trim();
@@ -63,9 +63,9 @@ export const notificationTitle = (senderName: string): string =>
   `Новое сообщение от ${displayName(senderName)}`;
 
 /**
- * Shows "Новое сообщение от <name>" when the app is not on screen. One
- * notification per chat: a new message replaces the previous one. Never
- * throws: a notification is a courtesy, not part of storing the message.
+ * Показывает «Новое сообщение от <name>», когда приложение не на экране. Одно
+ * уведомление на чат: новое заменяет предыдущее. Не бросает: уведомление —
+ * любезность, а не часть сохранения сообщения.
  */
 export const notifyNewMessage = async (
   chatId: string,
@@ -81,7 +81,7 @@ export const notifyNewMessage = async (
     await notifee.displayNotification({
       id: `chat-${chatId}`,
       title: notificationTitle(senderName),
-      // Deliberately no body: message text never leaves the app's storage.
+      // Тела нет намеренно: текст сообщения не покидает хранилище приложения.
       android: {
         channelId: CHANNEL_ID,
         visibility: AndroidVisibility.PRIVATE,
@@ -94,14 +94,14 @@ export const notifyNewMessage = async (
 };
 
 /**
- * Notifee wants a background event handler registered at startup (index.js),
- * or it warns. Tapping a notification just opens the app.
+ * Notifee требует зарегистрировать фоновый обработчик при старте (index.js),
+ * иначе ругается в лог. Нажатие на уведомление просто открывает приложение.
  */
 export const registerNotificationBackgroundHandler = (): void => {
   notifee.onBackgroundEvent(async () => {});
 };
 
-/** For tests and sign-out: forget the permission state. */
+/** Для тестов и выхода из аккаунта: забыть состояние разрешения. */
 export const resetNotificationsForTests = (): void => {
   prepared = null;
 };

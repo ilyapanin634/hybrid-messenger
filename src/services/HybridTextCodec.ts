@@ -1,10 +1,11 @@
 import { Buffer } from 'buffer';
 
-// A text message that carries the sender's own message id. XMTP gives every
-// message its own id, which differs from the id the sender's app made for the
-// same text when it first sent it over Bluetooth. Sending that id along lets
-// the receiver recognise the XMTP copy of a message it already got by mesh.
-// Clients that don't know this type show `fallback`, which is the plain text.
+// Текстовое сообщение со «своим» id отправителя. XMTP присваивает каждому
+// сообщению собственный id, и он не совпадает с тем, что приложение
+// отправителя дало этому же тексту при первой отправке по Bluetooth. Передавая
+// наш id вместе с текстом, получатель узнаёт XMTP-копию сообщения, которое уже
+// пришло по mesh. Клиенты, не знающие этот тип, показывают `fallback`, то есть
+// просто текст.
 
 export type HybridText = { id: string; text: string };
 
@@ -15,7 +16,7 @@ export const HYBRID_TEXT_TYPE = {
   versionMinor: 0,
 };
 
-// How DecodedMessage.contentTypeId and the codec registry spell it.
+// Так тип записан в DecodedMessage.contentTypeId и в реестре кодеков.
 export const HYBRID_TEXT_TYPE_ID = 'hybridmessenger.app/text:1.0';
 
 const MAX_ID_LENGTH = 128;

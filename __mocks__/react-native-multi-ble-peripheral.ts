@@ -1,5 +1,5 @@
-// Peripheral-role mock of react-native-multi-ble-peripheral on top of the fake
-// radio.
+// Мок react-native-multi-ble-peripheral в роли peripheral поверх фейкового
+// радио.
 import { EventEmitter } from 'events';
 import { deviceFor, radio } from './fakeRadio';
 

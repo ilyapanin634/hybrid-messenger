@@ -11,16 +11,17 @@ type SwipeableRowProps = {
 };
 
 export const ACTION_WIDTH = 96;
-// Dragging further left than this opens the action; less snaps back.
+// Если утянуть влево дальше этого, действие открывается; меньше — строка возвращается.
 export const OPEN_THRESHOLD = 56;
 
-/** Where a row settles when the finger lifts after dragging `dx`. */
+/** Где остановится строка, когда палец отпущен после сдвига на `dx`. */
 export const settleAfterSwipe = (dx: number): 'open' | 'closed' =>
   dx <= -OPEN_THRESHOLD ? 'open' : 'closed';
 
 /**
- * A row that slides left to reveal one action. Written with PanResponder so
- * the app needs no gesture library (and no native setup for one).
+ * Строка, которая сдвигается влево и открывает одно действие. Написана на
+ * PanResponder, чтобы приложению не нужна была библиотека жестов (и её
+ * нативная настройка).
  */
 export default function SwipeableRow({
   children,
@@ -44,7 +45,7 @@ export default function SwipeableRow({
   const panResponder = useMemo(
     () =>
       PanResponder.create({
-        // Only claim clearly horizontal drags: vertical ones scroll the list.
+        // Забираем только явно горизонтальные жесты: вертикальные прокручивают список.
         onMoveShouldSetPanResponder: (_event, { dx, dy }) =>
           Math.abs(dx) > 10 && Math.abs(dx) > Math.abs(dy) * 1.5,
         onPanResponderTerminationRequest: () => false,
@@ -58,7 +59,7 @@ export default function SwipeableRow({
         },
         onPanResponderTerminate: () => settle(isOpen.current),
       }),
-    // `offset` and `settle` are stable for the life of the row.
+    // `offset` и `settle` не меняются за всю жизнь строки.
     // eslint-disable-next-line react-hooks/exhaustive-deps
     [],
   );

@@ -13,8 +13,8 @@ type Phone = {
 const contains = (haystack: Uint8Array, needle: Uint8Array) =>
   Buffer.from(haystack).includes(Buffer.from(needle));
 
-// Loads an independent copy of MeshService (and its BLE mocks) bound to its
-// own wallet and radio identity, like a separate phone.
+// Загружает независимую копию MeshService (со своими BLE-моками), привязанную
+// к своему кошельку и своей радио-идентичности, как отдельный телефон.
 const makePhone = (deviceId: string, wallet: Wallet): Phone => {
   radio.self = deviceId;
   let mesh!: MeshModule;
@@ -127,7 +127,7 @@ it('picks the recipient out of several nearby phones', async () => {
 });
 
 it("can't be read by a phone that impersonates the recipient", async () => {
-  // Mallory replays Bob's public hello. Bob is out of range.
+  // Mallory повторяет публичный hello Bob. Сам Bob вне зоны досягаемости.
   await bob.mesh.stop();
   const mallory = makePhone('mallory-phone', malloryWallet);
   await startPhone(mallory);
@@ -137,7 +137,7 @@ it("can't be read by a phone that impersonates the recipient", async () => {
     malloryDevice.values.set(uuid, value),
   );
 
-  // Alice believes she found Bob, but the frame is sealed to Bob's session key.
+  // Alice думает, что нашла Bob, но кадр запечатан на сессионный ключ настоящего Bob.
   await alice.mesh.sendMessage(bobWallet.address, message());
   await flush();
 
@@ -167,7 +167,7 @@ it('queues the message when the recipient is not nearby', async () => {
       .sendMessage(malloryWallet.address, message())
       .catch((error: Error) => error);
     await jest.advanceTimersByTimeAsync(16_000);
-    // Kept in relay_queue (see MeshRelay.test.ts) instead of failing.
+    // Вместо ошибки сообщение остаётся в relay_queue (см. MeshRelay.test.ts).
     expect(await outcome).toBe('queued');
   } finally {
     jest.useRealTimers();
@@ -202,7 +202,7 @@ describe('starting and stopping', () => {
       phone.mesh.start(incoming => inbox.push(incoming)),
     ]);
 
-    // One listener on the inbox: a second start would deliver every message twice.
+    // На inbox один слушатель: второй старт доставлял бы каждое сообщение дважды.
     expect(state('carol-phone')?.writeListeners.size).toBe(1);
     expect(state('carol-phone')?.advertising).toBe(true);
     await phone.mesh.stop();
@@ -246,7 +246,7 @@ describe('Bluetooth switched off and on (audit)', () => {
     await act(() => setBluetoothState('PoweredOn'));
     expect(bobDevice.advertising).toBe(true);
 
-    // And it works: Alice can reach Bob again.
+    // И всё работает: Alice снова может достучаться до Bob.
     await alice.mesh.sendMessage(bobWallet.address, message());
     await flush();
     expect(bob.inbox).toHaveLength(1);
@@ -270,7 +270,7 @@ describe('Bluetooth switched off and on (audit)', () => {
   });
 });
 
-// Lets the asynchronous restart after a state change finish.
+// Даёт завершиться асинхронному перезапуску после смены состояния Bluetooth.
 async function act(change: () => void) {
   change();
   for (let i = 0; i < 10; i++) {

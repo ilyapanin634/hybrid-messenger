@@ -1,7 +1,7 @@
 import * as Keychain from 'react-native-keychain';
 import { getAddress, verifyMessage } from 'ethers';
 
-// Defined outside the factory so it stays the same across jest.resetModules().
+// Объявлено вне фабрики, чтобы переживать jest.resetModules().
 const mockCreate = jest.fn();
 const mockEncryptAttachment = jest.fn();
 const mockInboxStates = jest.fn();
@@ -34,7 +34,7 @@ const createMock = mockCreate;
 
 const RECIPIENT = '0x1111111111111111111111111111111111111111';
 
-// The service caches its session, so each test loads a fresh copy.
+// Сервис кеширует сессию, поэтому каждый тест загружает свежую копию модуля.
 const loadService = () =>
   require('../src/services/XMTPService') as typeof import('../src/services/XMTPService');
 
@@ -225,7 +225,7 @@ describe('sendMediaMessage', () => {
       mimeType: 'application/pdf',
       filename: 'a.pdf',
     });
-    // Only the ciphertext is uploaded.
+    // Загружается только шифротекст.
     expect(upload).toHaveBeenCalledWith('file:///cache/enc');
     expect(dm.send).toHaveBeenCalledWith({
       remoteAttachment: {
@@ -412,7 +412,7 @@ describe('receiving messages', () => {
       await listenForMessages(client as never, received);
       expect(client.conversations.streamAllMessages).toHaveBeenCalledWith(
         expect.any(Function),
-        'dms',
+        'all',
         undefined,
         expect.any(Function),
       );
@@ -442,7 +442,7 @@ describe('receiving messages', () => {
       await streamed.callback!(decoded({ id: 'b' }));
 
       expect(received).toHaveBeenCalledTimes(2);
-      // Only the reason is logged, never the text.
+      // В лог попадает только причина, текст сообщения никогда.
       expect(warn.mock.calls.flat().join(' ')).not.toContain('hello');
       warn.mockRestore();
     });
@@ -524,8 +524,8 @@ describe('receiving messages', () => {
         new Error('offline'),
       );
       streamed.onClose!();
-      await jest.advanceTimersByTimeAsync(5000); // reopen fails
-      await jest.advanceTimersByTimeAsync(5000); // and is tried again
+      await jest.advanceTimersByTimeAsync(5000); // переоткрытие не удалось
+      await jest.advanceTimersByTimeAsync(5000); // и пробуем снова
       expect(client.conversations.streamAllMessages).toHaveBeenCalledTimes(3);
 
       stop();
@@ -582,7 +582,7 @@ describe('message ids (HybridText)', () => {
         (codec: { contentType: { typeId: string } }) =>
           codec.contentType.typeId,
       ),
-    ).toEqual(['text', 'ipfs-file']);
+    ).toEqual(['text', 'ipfs-file', 'reaction']);
   });
 
   it('sends plain text as before when there is no message id', async () => {
@@ -755,7 +755,7 @@ describe('syncHistory', () => {
     ...extra,
   });
 
-  // Serves `all` newest first, honouring limit and beforeNs.
+  // Отдаёт `all` от новых к старым с учётом limit и beforeNs.
   const dmWith = (peerInbox: string, all: ReturnType<typeof msg>[]) => ({
     peerInboxId: jest.fn(async () => peerInbox),
     messages: jest.fn(
@@ -811,7 +811,7 @@ describe('syncHistory', () => {
     expect(received).toEqual([
       { id: 'a1', sentAt: 1000, text: 'text a1', from: getAddress(PEER_A) },
       { id: 'b1', sentAt: 2000, text: 'text b1', from: getAddress(PEER_B) },
-      // Own message: `from` names the chat (the peer), flagged `own`.
+      // Своё сообщение: в `from` собеседник (то есть чат), стоит флаг `own`.
       {
         id: 'a2',
         sentAt: 3000,
@@ -839,7 +839,7 @@ describe('syncHistory', () => {
     );
 
     expect(received).toHaveLength(220);
-    // Newest 220, delivered oldest first.
+    // Последние 220, выдаются от старых к новым.
     expect(received[0].id).toBe('m30');
     expect(received[219].id).toBe('m249');
     expect(dm.messages).toHaveBeenCalledTimes(3);

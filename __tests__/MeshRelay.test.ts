@@ -1,6 +1,6 @@
-// Store-and-forward over the Bluetooth mesh (MeshService + relay_queue),
-// with several "phones" on the shared fake radio, each with its own wallet
-// and its own in-memory relay_queue.
+// Store-and-forward через Bluetooth mesh (MeshService + relay_queue): несколько
+// «телефонов» на общем фейковом радио, у каждого свой кошелёк и своя
+// relay_queue в памяти.
 import { Wallet, toUtf8Bytes } from 'ethers';
 import { radio } from '../__mocks__/fakeRadio';
 import type { IncomingMeshMessage } from '../src/services/MeshService';
@@ -17,7 +17,7 @@ type Phone = {
   peerKeys: Map<string, string>;
 };
 
-// An in-memory relay_queue / mesh_peers, standing in for SQLite.
+// relay_queue / mesh_peers в памяти вместо SQLite.
 const makeDatabase = (
   queue: Map<string, RelayEntry>,
   peerKeys: Map<string, string>,
@@ -85,7 +85,7 @@ const flush = async () => {
   }
 };
 
-// Recent: relayed messages signed too long ago are refused.
+// Время недавнее: ретранслированные сообщения, подписанные слишком давно, отклоняются.
 const SENT_AT = Date.now() - 60_000;
 
 const message = (text = 'Встречаемся у северных ворот в 6') => ({
@@ -94,7 +94,7 @@ const message = (text = 'Встречаемся у северных ворот �
   timestamp: SENT_AT,
 });
 
-// A scan only ends on its timer when nobody matches: run it on fake time.
+// Скан завершается по таймеру, только если никто не подошёл, поэтому гоняем его на фейковом времени.
 const withFakeScan = async <T>(work: () => Promise<T>): Promise<T> => {
   jest.useFakeTimers({ doNotFake: ['setImmediate', 'nextTick'] });
   try {
@@ -148,7 +148,7 @@ it('queues a message for a recipient who is not nearby', async () => {
     recipient: bob.wallet.address.toLowerCase(),
     hops: 0,
   });
-  // Bob's wallet key is unknown, so it can't be sealed for couriers yet.
+  // Ключ кошелька Bob неизвестен, поэтому для курьеров запечатать пока нельзя.
   expect(entry.envelope).toBeNull();
 });
 
@@ -165,7 +165,7 @@ it('delivers a queued message directly when the recipient comes into range', asy
   await flush();
 
   expect(bob.inbox).toEqual([{ from: alice.wallet.address, ...message() }]);
-  // Delivered: removed from the queue.
+  // Доставлено, значит из очереди удалено.
   expect(alice.queue.size).toBe(0);
 });
 
@@ -189,7 +189,7 @@ it('also delivers queued messages when the next send reaches the same phone', as
 });
 
 describe('carrying for others (store-and-forward)', () => {
-  // Alice has met Bob before (so she knows his wallet key), then Bob leaves.
+  // Alice уже встречала Bob (и знает ключ его кошелька), потом Bob уходит.
   const setUp = async () => {
     const alice = phone('alice');
     const bob = phone('bob');
@@ -224,9 +224,9 @@ describe('carrying for others (store-and-forward)', () => {
     const [carried] = [...carol.queue.values()];
     expect(carried).toMatchObject({ kind: 'carried', hops: 1, payload: '' });
     expect(carried.recipient).toBeNull();
-    // Carol can't read it, and it was not for her.
+    // Carol не может его прочитать, и оно не для неё.
     expect(carol.inbox).toEqual([]);
-    // Not delivered to Bob yet: Alice keeps it.
+    // До Bob ещё не доставлено, поэтому Alice его хранит.
     expect(alice.queue.has('own-msg-77')).toBe(true);
   });
 
@@ -242,7 +242,7 @@ describe('carrying for others (store-and-forward)', () => {
     await flush();
 
     expect(bob.inbox).toEqual([{ from: alice.wallet.address, ...message() }]);
-    // Delivered to its recipient: the courier drops it.
+    // Доставлено адресату, и курьер его выбрасывает.
     expect(carol.queue.size).toBe(0);
   });
 
@@ -258,9 +258,9 @@ describe('carrying for others (store-and-forward)', () => {
     await withFakeScan(() => carol.mesh.relaySweep());
     await flush();
 
-    // Carol still carries it (Dave is not the recipient) ...
+    // Carol по-прежнему его несёт (Dave не адресат)...
     expect([...carol.queue.values()]).toHaveLength(1);
-    // ... and Dave now carries a copy one hop further.
+    // ...а у Dave теперь копия на один хоп дальше.
     expect([...dave.queue.values()][0]).toMatchObject({
       kind: 'carried',
       hops: 2,
@@ -320,7 +320,7 @@ it('drops expired entries', async () => {
   await withFakeScan(() =>
     alice.mesh.sendMessage(bob.wallet.address, message()),
   );
-  // (Fake timers moved the clock during the scan; leave a wide margin.)
+  // (Фейковые таймеры сдвинули часы во время скана, поэтому запас широкий.)
   [...alice.queue.values()][0].createdAt -= alice.mesh.RELAY_TTL_MS + 60_000;
 
   await start(bob);
@@ -336,7 +336,7 @@ it('refuses a relayed message signed too long ago (replay)', async () => {
   const bob = phone('bob');
   await start(alice);
   await start(bob);
-  // Alice learns Bob's key, then Bob leaves and Alice queues an old message.
+  // Alice узнаёт ключ Bob, потом Bob уходит, и Alice ставит в очередь старое сообщение.
   await alice.mesh.sendMessage(bob.wallet.address, {
     ...message('привет'),
     id: 'msg-1',
@@ -350,7 +350,7 @@ it('refuses a relayed message signed too long ago (replay)', async () => {
   };
   await withFakeScan(() => alice.mesh.sendMessage(bob.wallet.address, old));
 
-  // Carol carries it to Bob, who drops it: the signed time is too old.
+  // Carol доносит его до Bob, но тот его отбрасывает: подписанное время слишком старое.
   const carol = phone('carol');
   await start(carol);
   await withFakeScan(() => alice.mesh.relaySweep());
