@@ -21,8 +21,9 @@ import { create } from 'zustand';
 import { DatabaseService } from '../services/DatabaseService';
 import { deleteMedia } from '../services/MediaService';
 import { stopPlayback, usePlayer } from '../services/VoicePlayer';
-import { sortChats } from './chatOrder';
+import { sortChats, timeAfterMessage } from './chatOrder';
 import { previewText } from './messagePreview';
+import { shortAddress } from './shortAddress';
 import { withReaction, type Reactions } from './reactions';
 import { runRetentionCleanup } from '../services/RetentionService';
 
@@ -61,6 +62,9 @@ export interface Chat {
   name: string;
   lastMessage: string;
   unreadCount: number;
+  // Время последнего сообщения (мс), у чата без сообщений — время создания.
+  // По нему сортируется список. В SQLite это колонка chats.updatedAt.
+  lastMessageAt?: number;
   // Ethereum-адрес собеседника, по нему пишем через XMTP.
   peerAddress?: string;
   isArchived?: boolean;
@@ -101,6 +105,8 @@ interface ChatState {
   setChatPinned: (chatId: string, pinned: boolean) => Promise<void>;
   // Сохраняет ник адреса и переименовывает личный чат с этим адресом.
   saveContact: (address: string, nickname: string) => Promise<void>;
+  // Удаляет ник; чат остаётся, его имя снова становится коротким адресом.
+  deleteContact: (address: string) => Promise<void>;
   // `countUnread: false` сохраняет входящее, не увеличивая счётчик
   // непрочитанных (история, восстановленная из сети).
   // `optimistic: true` сначала показывает сообщение, потом сохраняет; если
@@ -278,6 +284,22 @@ export const useChatStore = create<ChatState>()((set, get) => ({
       ),
     }));
   },
+  deleteContact: async address => {
+    const key = address.toLowerCase();
+    const isPeerChat = (chat: Chat) =>
+      !chat.groupId && chat.peerAddress?.toLowerCase() === key;
+    // Адрес чата, а не ключ: так имя станет таким же, каким было при создании.
+    const name = shortAddress(get().chats.find(isPeerChat)?.peerAddress ?? key);
+    await DatabaseService.deleteContact(key, name);
+    set(state => ({
+      contacts: Object.fromEntries(
+        Object.entries(state.contacts).filter(([saved]) => saved !== key),
+      ),
+      chats: state.chats.map(chat =>
+        isPeerChat(chat) ? { ...chat, name } : chat,
+      ),
+    }));
+  },
   addMessage: async (chatId, message, options) => {
     const countUnread = options?.countUnread ?? true;
     const show = () =>
@@ -286,19 +308,24 @@ export const useChatStore = create<ChatState>()((set, get) => ({
           ...state.messages,
           [chatId]: [...(state.messages[chatId] ?? []), message],
         },
-        chats: state.chats.map(chat =>
-          chat.id === chatId
-            ? {
-                ...chat,
-                lastMessage: previewText(message),
-                unreadCount:
-                  message.senderId === 'me' || !countUnread
-                    ? chat.unreadCount
-                    : state.currentChatId === chatId && !state.hiddenRead
-                    ? 0
-                    : chat.unreadCount + 1,
-              }
-            : chat,
+        // Пересортировка при каждом сообщении: иначе порядок в памяти отставал
+        // бы от lastMessageAt и чаты «прыгали» при следующей сортировке.
+        chats: sortChats(
+          state.chats.map(chat =>
+            chat.id === chatId
+              ? {
+                  ...chat,
+                  lastMessage: previewText(message),
+                  lastMessageAt: timeAfterMessage(chat, message.timestamp),
+                  unreadCount:
+                    message.senderId === 'me' || !countUnread
+                      ? chat.unreadCount
+                      : state.currentChatId === chatId && !state.hiddenRead
+                      ? 0
+                      : chat.unreadCount + 1,
+                }
+              : chat,
+          ),
         ),
       }));
 
@@ -309,8 +336,9 @@ export const useChatStore = create<ChatState>()((set, get) => ({
       return;
     }
 
-    const previousPreview =
-      get().chats.find(chat => chat.id === chatId)?.lastMessage ?? '';
+    const previous = get().chats.find(chat => chat.id === chatId);
+    const previousPreview = previous?.lastMessage ?? '';
+    const previousTime = previous?.lastMessageAt;
     show();
     const save = DatabaseService.insertMessage({ ...message, chatId });
     unsaved.set(
@@ -331,13 +359,20 @@ export const useChatStore = create<ChatState>()((set, get) => ({
         const last = remaining[remaining.length - 1];
         return {
           messages: { ...state.messages, [chatId]: remaining },
-          chats: state.chats.map(chat =>
-            chat.id === chatId
-              ? {
-                  ...chat,
-                  lastMessage: last ? previewText(last) : previousPreview,
-                }
-              : chat,
+          // Несохранённого сообщения не было: чат возвращается на прежнее место.
+          chats: sortChats(
+            state.chats.map(chat =>
+              chat.id === chatId
+                ? {
+                    ...chat,
+                    lastMessage: last ? previewText(last) : previousPreview,
+                    lastMessageAt: Math.max(
+                      previousTime ?? 0,
+                      ...remaining.map(item => item.timestamp),
+                    ),
+                  }
+                : chat,
+            ),
           ),
         };
       });
@@ -369,6 +404,7 @@ export const useChatStore = create<ChatState>()((set, get) => ({
       name: nicknameOf() ?? name,
       lastMessage: '',
       unreadCount: 0,
+      lastMessageAt: Date.now(),
       peerAddress,
     };
 
@@ -391,6 +427,7 @@ export const useChatStore = create<ChatState>()((set, get) => ({
       name,
       lastMessage: '',
       unreadCount: 0,
+      lastMessageAt: Date.now(),
       groupId,
       participants,
     };

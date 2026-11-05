@@ -176,7 +176,7 @@ it('writes media fields and a media preview when inserting a message', async () 
     // reactions: пока нет.
     null,
   ]);
-  expect(preview[1]).toEqual(['a.pdf', 9, 'c1']);
+  expect(preview[1]).toEqual(['a.pdf', 9, 9, 'c1']);
 });
 
 it('deletes a message and updates the chat preview in one transaction', async () => {
@@ -625,6 +625,70 @@ describe('reactions and group chats', () => {
     // Группа с таким же именем не должна переименоваться.
     expect(calls[1][0]).toContain('groupId IS NULL');
     expect(calls[1][1]).toEqual(['Боб', key]);
+  });
+
+  it('deletes a contact and restores the chat name in one transaction', async () => {
+    const tx = { execute: jest.fn(async () => ({ rows: [] })) };
+    serviceDb().transaction.mockImplementation(
+      async (work: (tx: unknown) => Promise<void>) => work(tx),
+    );
+
+    await DatabaseService.deleteContact(BOB, '0x2222…2222');
+
+    const key = BOB.toLowerCase();
+    const calls = tx.execute.mock.calls as unknown as [string, unknown[]][];
+    expect(calls[0][0]).toContain('DELETE FROM contacts');
+    expect(calls[0][1]).toEqual([key]);
+    expect(calls[1][0]).toContain('groupId IS NULL');
+    expect(calls[1][1]).toEqual(['0x2222…2222', key]);
+    // Чат и сообщения остаются.
+    expect(calls).toHaveLength(2);
+  });
+
+  it('reads the time of the last message from updatedAt', async () => {
+    execute
+      .mockResolvedValueOnce({
+        rows: [{ id: 'c1', name: 'A', lastMessage: '', updatedAt: 1234 }],
+      })
+      .mockResolvedValueOnce({ rows: [] });
+
+    const [chat] = await DatabaseService.getAllChats();
+
+    expect(chat.lastMessageAt).toBe(1234);
+  });
+
+  it('stores the given time of a new chat', async () => {
+    await DatabaseService.createChat({
+      id: 'c9',
+      name: 'Bob',
+      lastMessage: '',
+      unreadCount: 0,
+      lastMessageAt: 777,
+      peerAddress: BOB,
+    });
+
+    expect(execute.mock.calls[0][1]).toContain(777);
+  });
+
+  it('lets the first message set the chat time, later ones only raise it', async () => {
+    const tx = { execute: jest.fn(async () => ({ rows: [] })) };
+    serviceDb().transaction.mockImplementation(
+      async (work: (tx: unknown) => Promise<void>) => work(tx),
+    );
+
+    await DatabaseService.insertMessage({
+      id: 'm1',
+      chatId: 'c1',
+      text: 'hi',
+      senderId: 'me',
+      timestamp: 5,
+    });
+
+    const calls = tx.execute.mock.calls as unknown as [string, unknown[]][];
+    expect(calls[1][0]).toContain(
+      "CASE WHEN COALESCE(lastMessage, '') = '' THEN ? ELSE MAX(updatedAt, ?) END",
+    );
+    expect(calls[1][1]).toEqual(['hi', 5, 5, 'c1']);
   });
 
   it('reads the address book as address -> nickname', async () => {

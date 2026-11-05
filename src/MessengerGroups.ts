@@ -2,6 +2,7 @@ import { useChatStore, type Chat } from './store/useChatStore';
 import * as XMTPService from './services/XMTPService';
 import { isOnline } from './services/NetworkService';
 import { enqueueReceive } from './receiveQueue';
+import { shortAddress } from './store/shortAddress';
 
 // ─── Групповые чаты: оркестрация. Как устроено и почему так ──────────────
 //
@@ -29,9 +30,6 @@ export class GroupCreateError extends Error {
     this.name = 'GroupCreateError';
   }
 }
-
-const shortAddress = (address: string) =>
-  `${address.slice(0, 6)}…${address.slice(-4)}`;
 
 const findGroupChat = (groupId: string) =>
   useChatStore.getState().chats.find(chat => chat.groupId === groupId);

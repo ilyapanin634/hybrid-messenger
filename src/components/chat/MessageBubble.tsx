@@ -15,6 +15,7 @@ import LocationCard from './LocationCard';
 import ReactionPills from './ReactionPills';
 import { avatarColor, formatTime, type MessageItem } from './chatItems';
 import { parseLocation } from '../../services/LocationService';
+import { shortAddress } from '../../store/shortAddress';
 import { useChatStore } from '../../store/useChatStore';
 import { useThemedStyles } from '../../theme/useTheme';
 import type { Palette } from '../../theme/colors';
@@ -35,9 +36,6 @@ type MessageBubbleProps = {
   // В группе пузыри собеседников показывают автора (имя и его аватар).
   isGroup?: boolean;
 };
-
-const shortAddress = (address: string) =>
-  `${address.slice(0, 6)}…${address.slice(-4)}`;
 
 export const AVATAR_SIZE = 28;
 const RADIUS = 20;

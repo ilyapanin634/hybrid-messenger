@@ -33,6 +33,7 @@ import {
 import { SAVED_CHAT_ID } from './store/savedMessages';
 import { retentionCutoff } from './services/RetentionService';
 import { removeExportFile } from './services/ExportService';
+import { shortAddress } from './store/shortAddress';
 
 // ─── MessengerService: оркестратор. Как устроено и почему так ─────────────
 //
@@ -400,9 +401,6 @@ const isStored = async (chatId: string | undefined, id: string) => {
   }
   return DatabaseService.messageExists(id);
 };
-
-const shortAddress = (address: string) =>
-  `${address.slice(0, 6)}…${address.slice(-4)}`;
 
 /** Личный чат с `address` (групповой никогда не подходит). */
 const findDirectChat = (address: string) =>

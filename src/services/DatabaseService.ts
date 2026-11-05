@@ -39,7 +39,8 @@ import type {
 //     «WHERE chatId = ? ORDER BY timestamp DESC, rowid DESC LIMIT/OFFSET».
 //     rowid неявно входит в каждый индекс SQLite, поэтому сортировка идёт
 //     прямо по индексу, без временной таблицы.
-//   • chats (updatedAt): список чатов «новые сверху».
+//   • chats (updatedAt): список чатов «новые сверху». Это Chat.lastMessageAt:
+//     время последнего сообщения, а у чата без сообщений — время создания.
 //   • chat_participants (chatId, address) — PRIMARY KEY: участники группы
 //     читаются по chatId (префикс ключа), повторная запись того же
 //     участника ничего не дублирует.
@@ -346,7 +347,7 @@ export const DatabaseService = {
           chat.name,
           chat.lastMessage,
           chat.unreadCount,
-          Date.now(),
+          chat.lastMessageAt ?? Date.now(),
           chat.peerAddress ?? null,
         ],
       );
@@ -361,7 +362,7 @@ export const DatabaseService = {
           chat.name,
           chat.lastMessage,
           chat.unreadCount,
-          Date.now(),
+          chat.lastMessageAt ?? Date.now(),
           chat.groupId ?? null,
         ],
       );
@@ -428,9 +429,12 @@ export const DatabaseService = {
         ],
       );
 
+      // Правило то же, что в timeAfterMessage (стор): первое сообщение задаёт
+      // время чата, а более раннее, чем уже есть, не опускает его в списке.
+      // Правые части SET видят старые значения, поэтому порядок здесь не важен.
       await tx.execute(
-        'UPDATE chats SET lastMessage = ?, updatedAt = ? WHERE id = ?;',
-        [previewText(message), message.timestamp, chatId],
+        "UPDATE chats SET lastMessage = ?, updatedAt = CASE WHEN COALESCE(lastMessage, '') = '' THEN ? ELSE MAX(updatedAt, ?) END WHERE id = ?;",
+        [previewText(message), message.timestamp, message.timestamp, chatId],
       );
     });
   },
@@ -579,6 +583,27 @@ export const DatabaseService = {
       await tx.execute(
         'UPDATE chats SET name = ? WHERE lower(peerAddress) = ? AND groupId IS NULL;',
         [nickname, walletAddress],
+      );
+    });
+  },
+
+  /**
+   * Удаляет ник и возвращает личному чату с этим адресом имя `fallbackName`.
+   * Сам чат и сообщения не трогает. Одна транзакция, как в saveContact: чат не
+   * останется с ником, которого больше нет в адресной книге.
+   */
+  deleteContact: async (
+    address: string,
+    fallbackName: string,
+  ): Promise<void> => {
+    const walletAddress = address.toLowerCase();
+    await getDatabase().transaction(async tx => {
+      await tx.execute('DELETE FROM contacts WHERE walletAddress = ?;', [
+        walletAddress,
+      ]);
+      await tx.execute(
+        'UPDATE chats SET name = ? WHERE lower(peerAddress) = ? AND groupId IS NULL;',
+        [fallbackName, walletAddress],
       );
     });
   },
@@ -771,7 +796,7 @@ export const DatabaseService = {
   getAllChats: async (): Promise<Chat[]> => {
     const database = getDatabase();
     const result = await database.execute(
-      'SELECT id, name, lastMessage, unreadCount, peerAddress, isArchived, isPinned, groupId FROM chats ORDER BY updatedAt DESC;',
+      'SELECT id, name, lastMessage, unreadCount, updatedAt, peerAddress, isArchived, isPinned, groupId FROM chats ORDER BY updatedAt DESC;',
     );
     // Все участники одним запросом, а не по запросу на каждую группу.
     const members = await database.execute(
@@ -792,6 +817,7 @@ export const DatabaseService = {
         name: String(row.name),
         lastMessage: row.lastMessage === null ? '' : String(row.lastMessage),
         unreadCount: Number(row.unreadCount ?? 0),
+        lastMessageAt: Number(row.updatedAt ?? 0),
         peerAddress: row.peerAddress ? String(row.peerAddress) : undefined,
         isArchived: Number(row.isArchived ?? 0) === 1,
         isPinned: Number(row.isPinned ?? 0) === 1,

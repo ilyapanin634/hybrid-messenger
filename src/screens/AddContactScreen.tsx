@@ -3,6 +3,7 @@ import {
   Alert,
   KeyboardAvoidingView,
   Platform,
+  ScrollView,
   StyleSheet,
   Text,
   TextInput,
@@ -16,19 +17,18 @@ import {
   isEnsName,
   resolveEnsName,
 } from '../services/EnsService';
+import { shortAddress } from '../store/shortAddress';
 import { useChatStore } from '../store/useChatStore';
 import type { RootStackParamList } from '../navigation/types';
 import { useTheme, useThemedStyles } from '../theme/useTheme';
 import type { Palette } from '../theme/colors';
+import ContactList, { MAX_NICKNAME } from '../components/ContactList';
 import PressableScale from '../components/PressableScale';
 
 type AddContactScreenProps = NativeStackScreenProps<
   RootStackParamList,
   'AddContact'
 >;
-
-// Столько же, сколько у названия группы: длиннее в строке списка не прочитать.
-const MAX_NICKNAME = 64;
 
 // Возвращает адрес с контрольной суммой EIP-55 или null, если `input` не
 // валидный Ethereum-адрес. Только локально: в сеть ничего не уходит.
@@ -39,9 +39,6 @@ export const normalizePeerAddress = (input: string): string | null => {
   }
   return getAddress(trimmed);
 };
-
-const shortAddress = (address: string) =>
-  `${address.slice(0, 6)}…${address.slice(-4)}`;
 
 type Recipient = { address: string; ensName?: string };
 
@@ -187,66 +184,75 @@ export default function AddContactScreen({
         </PressableScale>
         <Text style={styles.headerTitle}>Новый контакт</Text>
       </View>
-      <KeyboardAvoidingView
-        style={styles.form}
-        behavior={Platform.OS === 'ios' ? 'padding' : undefined}
-      >
-        <Text style={styles.label}>Имя (Никнейм)</Text>
-        <TextInput
-          style={styles.input}
-          value={name}
-          onChangeText={setName}
-          placeholder="Алиса"
-          placeholderTextColor={colors.textSecondary}
-          maxLength={MAX_NICKNAME}
-          returnKeyType="next"
-          autoFocus
-          testID="name-input"
-        />
-
-        <Text style={styles.label}>Адрес кошелька (0x... или ENS)</Text>
-        <TextInput
-          style={[
-            styles.input,
-            styles.addressInput,
-            error ? styles.inputError : null,
-          ]}
-          value={address}
-          onChangeText={text => {
-            setAddress(text);
-            setError(null);
-          }}
-          placeholder="0x… или alice.eth"
-          placeholderTextColor={colors.textSecondary}
-          autoCapitalize="none"
-          autoCorrect={false}
-          spellCheck={false}
-          returnKeyType="done"
-          onSubmitEditing={canSubmit ? addContact : undefined}
-          testID="address-input"
-        />
-        {error ? (
-          <Text style={styles.errorText} testID="address-error">
-            {error}
-          </Text>
-        ) : (
-          <Text style={styles.hint}>
-            Ник виден только на этом телефоне. Для имени .eth приложение один
-            раз обратится к публичному узлу Ethereum.
-          </Text>
-        )}
-
-        <PressableScale
-          style={[styles.addButton, !canSubmit && styles.addButtonDisabled]}
-          onPress={addContact}
-          disabled={!canSubmit}
-          accessibilityRole="button"
-          testID="add-button"
+      {/* padding на обеих платформах: Android работает в режиме edge-to-edge, и без
+          этого клавиатура закрыла бы строку контакта, которую правят внизу списка. */}
+      <KeyboardAvoidingView style={styles.keyboard} behavior="padding">
+        {/* handled: иначе первый тап по кнопке при открытой клавиатуре только
+            закроет её, а «Сохранить» не сработает. Контактов добавленных вручную
+            немного, поэтому виртуальный список здесь не нужен. */}
+        <ScrollView
+          contentContainerStyle={styles.form}
+          keyboardShouldPersistTaps="handled"
         >
-          <Text style={styles.addButtonText}>
-            {saving ? 'Добавляем…' : 'Добавить'}
-          </Text>
-        </PressableScale>
+          <Text style={styles.label}>Имя (Никнейм)</Text>
+          <TextInput
+            style={styles.input}
+            value={name}
+            onChangeText={setName}
+            placeholder="Алиса"
+            placeholderTextColor={colors.textSecondary}
+            maxLength={MAX_NICKNAME}
+            returnKeyType="next"
+            autoFocus
+            testID="name-input"
+          />
+
+          <Text style={styles.label}>Адрес кошелька (0x... или ENS)</Text>
+          <TextInput
+            style={[
+              styles.input,
+              styles.addressInput,
+              error ? styles.inputError : null,
+            ]}
+            value={address}
+            onChangeText={text => {
+              setAddress(text);
+              setError(null);
+            }}
+            placeholder="0x… или alice.eth"
+            placeholderTextColor={colors.textSecondary}
+            autoCapitalize="none"
+            autoCorrect={false}
+            spellCheck={false}
+            returnKeyType="done"
+            onSubmitEditing={canSubmit ? addContact : undefined}
+            testID="address-input"
+          />
+          {error ? (
+            <Text style={styles.errorText} testID="address-error">
+              {error}
+            </Text>
+          ) : (
+            <Text style={styles.hint}>
+              Ник виден только на этом телефоне. Для имени .eth приложение один
+              раз обратится к публичному узлу Ethereum.
+            </Text>
+          )}
+
+          <PressableScale
+            style={[styles.addButton, !canSubmit && styles.addButtonDisabled]}
+            onPress={addContact}
+            disabled={!canSubmit}
+            accessibilityRole="button"
+            testID="add-button"
+          >
+            <Text style={styles.addButtonText}>
+              {saving ? 'Добавляем…' : 'Добавить'}
+            </Text>
+          </PressableScale>
+
+          <ContactList />
+        </ScrollView>
       </KeyboardAvoidingView>
     </SafeAreaView>
   );
@@ -283,10 +289,13 @@ const createStyles = (c: Palette) =>
       fontWeight: '700',
       color: c.text,
     },
-    form: {
+    keyboard: {
       flex: 1,
+    },
+    form: {
       paddingHorizontal: 16,
       paddingTop: 16,
+      paddingBottom: 24,
     },
     label: {
       fontSize: 14,

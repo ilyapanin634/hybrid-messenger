@@ -206,6 +206,19 @@ describe('AddContactScreen', () => {
     });
   });
 
+  it('shows the address book under the form, and no list when it is empty', () => {
+    const empty = renderScreen();
+    expect(empty.tree.root.findAllByProps({ testID: 'contact-list' })).toEqual(
+      [],
+    );
+
+    act(() => useChatStore.setState({ contacts: { [LOWER]: 'Маша' } }));
+
+    expect(
+      empty.tree.root.findAllByProps({ testID: `contact-${LOWER}` }).length,
+    ).toBeGreaterThan(0);
+  });
+
   it('disables Add until an address is entered', () => {
     const { byId, type } = renderScreen();
 
