@@ -6,6 +6,7 @@ import React, {
   useState,
 } from 'react';
 import {
+  ActivityIndicator,
   Alert,
   AppState,
   Keyboard,
@@ -88,6 +89,7 @@ type ChatScreenProps = NativeStackScreenProps<RootStackParamList, 'Chat'>;
 const NEAR_BOTTOM_PX = 120;
 // Удобные зоны нажатия: 44pt (iOS HIG) / 48dp (Material).
 const TOUCH_TARGET = Platform.OS === 'ios' ? 44 : 48;
+const INPUT_ICON_WIDTH = 38;
 // Поле ввода выше кнопки: это главное на экране.
 const INPUT_HEIGHT = 52;
 // Общий пустой массив, чтобы чат без сообщений не отдавал селектору новый
@@ -134,6 +136,8 @@ export default function ChatScreen({ navigation, route }: ChatScreenProps) {
   );
   // Файл выбирается или отправляется: второй тап не должен открыть второй пикер.
   const attaching = useRef(false);
+  // Сжатие и отправка файла занимают секунды: скрепка показывает, что идёт работа.
+  const [attachBusy, setAttachBusy] = useState(false);
   const [emojiOpen, setEmojiOpen] = useState(false);
   const [menuFor, setMenuFor] = useState<string | null>(null);
   // Android: варианты вложения во внутренней шторке (см. showAttachMenu).
@@ -278,6 +282,7 @@ export default function ChatScreen({ navigation, route }: ChatScreenProps) {
         }
         nearBottom.current = true;
         hapticLight();
+        setAttachBusy(true);
         await MessengerService.sendMediaMessage(chatId, picked);
       } catch (error) {
         // Пользователю показываем только текст MediaSendError, больше ничего.
@@ -288,6 +293,7 @@ export default function ChatScreen({ navigation, route }: ChatScreenProps) {
         Alert.alert('Файл не отправлен', message);
       } finally {
         attaching.current = false;
+        setAttachBusy(false);
       }
     },
     [chatId, shareLocation],
@@ -549,7 +555,11 @@ export default function ChatScreen({ navigation, route }: ChatScreenProps) {
             accessibilityLabel="Прикрепить файл"
             testID="attach-button"
           >
-            <Text style={styles.emojiButtonText}>📎</Text>
+            {attachBusy ? (
+              <ActivityIndicator color={colors.primary} testID="attach-busy" />
+            ) : (
+              <Text style={styles.emojiButtonText}>📎</Text>
+            )}
           </PressableScale>
           <TextInput
             style={styles.input}
@@ -760,10 +770,12 @@ const createStyles = (c: Palette) =>
     headerButtonActive: {
       backgroundColor: c.primary,
     },
+    // Кнопки уже высоты касания: на экране 360 dp три кнопки по 48 и «Send»
+    // оставляли полю меньше 70 dp, и «Message» переносился на две строки.
     emojiButton: {
-      width: TOUCH_TARGET,
+      width: INPUT_ICON_WIDTH,
       height: TOUCH_TARGET,
-      marginRight: 4,
+      flexShrink: 0,
       alignItems: 'center',
       justifyContent: 'center',
     },
@@ -795,7 +807,7 @@ const createStyles = (c: Palette) =>
     inputRow: {
       flexDirection: 'row',
       alignItems: 'flex-end',
-      paddingHorizontal: 12,
+      paddingHorizontal: 8,
       paddingTop: 10,
       paddingBottom: 10,
       backgroundColor: c.background,
@@ -803,13 +815,15 @@ const createStyles = (c: Palette) =>
     // Крупное скруглённое поле, чуть приподнятое над полосой ввода.
     input: {
       flex: 1,
+      minWidth: 0,
       minHeight: INPUT_HEIGHT,
       maxHeight: 140,
       borderWidth: StyleSheet.hairlineWidth,
       borderColor: c.border,
       backgroundColor: c.surface,
       borderRadius: INPUT_HEIGHT / 2,
-      paddingHorizontal: 18,
+      marginLeft: 4,
+      paddingHorizontal: 14,
       // Центрирует одну строку в «таблетке»; многострочный текст растёт отсюда.
       paddingTop: Platform.OS === 'ios' ? 15 : 12,
       paddingBottom: Platform.OS === 'ios' ? 15 : 12,
@@ -823,9 +837,10 @@ const createStyles = (c: Palette) =>
     },
     sendButton: {
       height: TOUCH_TARGET,
-      minWidth: 72,
-      marginLeft: 8,
-      paddingHorizontal: 18,
+      flexShrink: 0,
+      minWidth: 60,
+      marginLeft: 6,
+      paddingHorizontal: 12,
       borderRadius: TOUCH_TARGET / 2,
       backgroundColor: c.primary,
       alignItems: 'center',

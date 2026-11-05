@@ -15,6 +15,8 @@ import * as MeshService from './services/MeshService';
 import {
   deleteMedia,
   kindFromMime,
+  compressForSending,
+  discardCompressed,
   persistMedia,
   safeFileName,
   saveBase64,
@@ -323,7 +325,25 @@ export const sendMediaMessage = async (
 ): Promise<MessageStatus> => {
   const isSaved = chatId === SAVED_CHAT_ID;
   const online = isSaved ? true : await isOnline();
+  // Сжимаем до проверок размера: лимиты относятся к тому, что уйдёт в сеть.
+  // Избранное никуда не отправляется и хранит оригинал, а без сети файл всё
+  // равно не уйдёт, поэтому телефон зря не нагружаем.
+  const media = isSaved || !online ? picked : await compressForSending(picked);
+  try {
+    return await saveAndSendMedia(chatId, media, isSaved, online);
+  } finally {
+    if (media !== picked) {
+      discardCompressed(media);
+    }
+  }
+};
 
+const saveAndSendMedia = async (
+  chatId: string,
+  picked: PickedMedia,
+  isSaved: boolean,
+  online: boolean,
+): Promise<MessageStatus> => {
   if (!online && picked.size > MAX_MESH_MEDIA_BYTES) {
     throw new MediaSendError(MESH_MEDIA_TOO_LARGE);
   }

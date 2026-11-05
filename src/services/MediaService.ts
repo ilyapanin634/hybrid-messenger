@@ -6,6 +6,10 @@ import {
   types,
 } from '@react-native-documents/picker';
 import * as FileSystem from 'expo-file-system/legacy';
+import {
+  Image as ImageCompressor,
+  Video as VideoCompressor,
+} from 'react-native-compressor';
 import type { MediaKind } from '../store/useChatStore';
 
 export type MediaSource = 'photo' | 'video' | 'file';
@@ -19,11 +23,21 @@ export type PickedMedia = {
   // Байты.
   size: number;
   kind: MediaKind;
+  // Фото и видео из галереи можно пережать. Документ — нет: «Файл» человек
+  // выбирает, когда нужен именно этот файл без изменений.
+  compressible?: boolean;
 };
 
 // Фото уменьшаются ещё при выборе: XMTP передаёт небольшие вложения прямо в сообщении.
 const PHOTO_MAX_SIDE = 1600;
 const PHOTO_QUALITY = 0.8;
+
+// Сжатие перед отправкой. Работает только на телефоне, файл никуда не уходит.
+// 720p при 1.5 Мбит/с: пять секунд видео — около 1 МБ.
+const VIDEO_MAX_SIDE = 1280;
+const VIDEO_BITRATE = 1_500_000;
+const SEND_PHOTO_MAX_SIDE = 1280;
+const SEND_PHOTO_QUALITY = 0.75;
 
 export const MEDIA_DIR = `${FileSystem.documentDirectory ?? ''}media/`;
 
@@ -96,6 +110,7 @@ const pickFromGallery = async (
     mime,
     size: asset.fileSize ?? (await sizeOf(asset.uri)),
     kind: mediaType === 'photo' ? 'image' : 'video',
+    compressible: true,
   };
 };
 
@@ -127,6 +142,72 @@ const pickDocument = async (): Promise<PickedMedia | null> => {
 /** Открывает системный выбор файла. null, если пользователь отменил. */
 export const pickMedia = (source: MediaSource): Promise<PickedMedia | null> =>
   source === 'file' ? pickDocument() : pickFromGallery(source);
+
+const withExtension = (name: string, extension: string) =>
+  `${name.replace(/\.[^.]*$/, '')}.${extension}`;
+
+/** Удаляет временную копию после сжатия. Никогда не бросает исключений. */
+export const discardCompressed = async (media: PickedMedia): Promise<void> => {
+  await FileSystem.deleteAsync(media.uri, { idempotent: true }).catch(() => {});
+};
+
+const samePath = (a: string, b: string) =>
+  a.replace(/^file:\/+/, '/') === b.replace(/^file:\/+/, '/');
+
+const compressFile = (media: PickedMedia): Promise<string> =>
+  media.kind === 'video'
+    ? VideoCompressor.compress(media.uri, {
+        compressionMethod: 'manual',
+        maxSize: VIDEO_MAX_SIDE,
+        bitrate: VIDEO_BITRATE,
+      })
+    : ImageCompressor.compress(media.uri, {
+        compressionMethod: 'manual',
+        maxWidth: SEND_PHOTO_MAX_SIDE,
+        maxHeight: SEND_PHOTO_MAX_SIDE,
+        quality: SEND_PHOTO_QUALITY,
+        output: 'jpg',
+      });
+
+/**
+ * Пережимает фото или видео из галереи перед отправкой. Любая неудача не
+ * мешает отправке: остаётся исходный файл, а лимиты размера проверяются уже
+ * после этого шага. GIF не трогаем: JPEG убил бы анимацию.
+ */
+export const compressForSending = async (
+  media: PickedMedia,
+): Promise<PickedMedia> => {
+  if (!media.compressible || media.mime === 'image/gif') {
+    return media;
+  }
+  try {
+    const output = await compressFile(media);
+    const uri = output.startsWith('file://') ? output : `file://${output}`;
+    // Если сжать не вышло, библиотека возвращает путь исходника: это не копия,
+    // удалять её нельзя, иначе отправлять будет нечего.
+    if (samePath(uri, media.uri)) {
+      return media;
+    }
+    const size = await sizeOf(uri);
+    if (size <= 0 || size >= media.size) {
+      // Уже достаточно маленький файл сжатие могло только увеличить.
+      await discardCompressed({ ...media, uri });
+      return media;
+    }
+    const isVideo = media.kind === 'video';
+    return {
+      ...media,
+      uri,
+      size,
+      mime: isVideo ? 'video/mp4' : 'image/jpeg',
+      name: withExtension(media.name, isVideo ? 'mp4' : 'jpg'),
+    };
+  } catch {
+    // Без текста ошибки: в нём может оказаться путь к файлу.
+    console.warn('Media compression failed; sending the original');
+    return media;
+  }
+};
 
 export const ensureMediaDir = (): Promise<void> =>
   FileSystem.makeDirectoryAsync(MEDIA_DIR, { intermediates: true });

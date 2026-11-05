@@ -1,6 +1,9 @@
 import { AppState } from 'react-native';
 import NetInfo from '@react-native-community/netinfo';
 import { resetTraffic, useTraffic } from '../src/services/TrafficService';
+import * as FileSystem from 'expo-file-system/legacy';
+import { Video as VideoCompressor } from 'react-native-compressor';
+import { SAVED_CHAT_ID } from '../src/store/savedMessages';
 import { useChatStore } from '../src/store/useChatStore';
 import { DatabaseService } from '../src/services/DatabaseService';
 import * as XMTPService from '../src/services/XMTPService';
@@ -493,6 +496,72 @@ describe('sendMediaMessage', () => {
 
     expect(await sendMediaMessage('local-chat', file(5000))).toBe('failed');
     expect(xmtpMediaSend).not.toHaveBeenCalled();
+  });
+
+  describe('compression before sending', () => {
+    const gallery = (size: number): PickedMedia => ({
+      uri: 'file:///cache/clip.mov',
+      name: 'clip.mov',
+      mime: 'video/quicktime',
+      size,
+      kind: 'video',
+      compressible: true,
+    });
+    beforeEach(() => (VideoCompressor.compress as jest.Mock).mockClear());
+
+    it('fits a video over the 10 MB limit, and sends the compressed copy', async () => {
+      setNetwork(true, true);
+      xmtpMediaSend.mockResolvedValue('id');
+
+      const status = await sendMediaMessage(
+        'xmtp-chat',
+        gallery(12 * 1024 * 1024),
+      );
+
+      expect(status).toBe('sent');
+      expect(xmtpMediaSend.mock.calls[0][2]).toMatchObject({
+        size: 1000,
+        name: 'clip.mp4',
+        mime: 'video/mp4',
+      });
+    });
+
+    it('removes the temporary copy after sending', async () => {
+      setNetwork(true, true);
+      xmtpMediaSend.mockResolvedValue('id');
+
+      await sendMediaMessage('xmtp-chat', gallery(5000));
+
+      expect(FileSystem.deleteAsync).toHaveBeenCalledWith(
+        'file:///data/cache/compressed-video.mp4',
+        { idempotent: true },
+      );
+    });
+
+    it('still refuses when even the original cannot be compressed', async () => {
+      setNetwork(true, true);
+      (VideoCompressor.compress as jest.Mock).mockRejectedValueOnce(
+        new Error('codec'),
+      );
+
+      await expect(
+        sendMediaMessage('xmtp-chat', gallery(12 * 1024 * 1024)),
+      ).rejects.toBeInstanceOf(MediaSendError);
+    });
+
+    it('does not compress offline: the file could not leave anyway', async () => {
+      setNetwork(false, false);
+
+      await sendMediaMessage('xmtp-chat', gallery(50)).catch(() => {});
+
+      expect(VideoCompressor.compress).not.toHaveBeenCalled();
+    });
+
+    it('keeps the original in Saved Messages', async () => {
+      await sendMediaMessage(SAVED_CHAT_ID, gallery(5000)).catch(() => {});
+
+      expect(VideoCompressor.compress).not.toHaveBeenCalled();
+    });
   });
 
   it('refuses a file whose source has disappeared, saving nothing', async () => {

@@ -768,6 +768,49 @@ describe('media in bubbles', () => {
     expect(actionsSheet(mounted[mounted.length - 1]).props.visible).toBe(true);
   });
 
+  it('gives the message field the free width without squeezing the buttons', () => {
+    const { root } = renderChat();
+    const styleOf = (testID: string) =>
+      StyleSheet.flatten(
+        root.findAll(n => n.props.testID === testID)[0].props.style,
+      );
+
+    expect(styleOf('message-input')).toMatchObject({ flex: 1, minWidth: 0 });
+    expect(styleOf('send-button').flexShrink).toBe(0);
+    expect(styleOf('attach-button').flexShrink).toBe(0);
+  });
+
+  it('shows that a file is being prepared until the send finishes', async () => {
+    let finish!: (status: 'sent') => void;
+    jest.spyOn(MediaService, 'pickMedia').mockResolvedValue({
+      uri: 'file:///v.mp4',
+      name: 'v.mp4',
+      mime: 'video/mp4',
+      size: 10,
+      kind: 'video',
+    });
+    jest.spyOn(MessengerService, 'sendMediaMessage').mockReturnValue(
+      new Promise(resolve => {
+        finish = resolve;
+      }),
+    );
+    const originalOS = Platform.OS;
+    Platform.OS = 'android';
+    const { root } = renderChat();
+    act(() => root.findByProps({ testID: 'attach-button' }).props.onPress());
+    await act(async () => {
+      root.findByProps({ testID: 'action-video' }).props.onPress();
+    });
+
+    expect(
+      root.findAllByProps({ testID: 'attach-busy' }).length,
+    ).toBeGreaterThan(0);
+
+    await act(async () => finish('sent'));
+    expect(root.findAllByProps({ testID: 'attach-busy' })).toHaveLength(0);
+    Platform.OS = originalOS;
+  });
+
   it('keeps the bubble and its caption when the file was removed', () => {
     const bubble = renderWith({
       mediaKind: 'video',

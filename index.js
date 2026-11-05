@@ -2,6 +2,8 @@
  * @format
  */
 
+// Первым: XMTP SDK ждёт глобальный Buffer (см. src/polyfills.ts).
+import './src/polyfills';
 // Должен загрузиться раньше всего, что импортирует ethers (см. WalletService).
 import 'react-native-get-random-values';
 import { AppRegistry } from 'react-native';
