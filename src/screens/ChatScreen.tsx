@@ -458,6 +458,16 @@ export default function ChatScreen({ navigation, route }: ChatScreenProps) {
   );
 
   const canSend = draft.trim().length > 0;
+  // Внутри заголовка, в начале строки: длинное имя обрежется, а булавка останется.
+  const pinMark = chat?.isPinned ? (
+    <Text
+      style={styles.pinIcon}
+      accessibilityLabel="Закреплён"
+      testID="chat-pin-icon"
+    >
+      📌{' '}
+    </Text>
+  ) : null;
 
   return (
     <SafeAreaView style={styles.container} edges={['left', 'right']}>
@@ -598,6 +608,7 @@ export default function ChatScreen({ navigation, route }: ChatScreenProps) {
               testID="group-header"
             >
               <Text style={styles.headerTitle} numberOfLines={1}>
+                {pinMark}
                 {chat?.name ?? 'Группа'}
               </Text>
               <Text style={styles.groupMembers} testID="group-members-count">
@@ -607,6 +618,7 @@ export default function ChatScreen({ navigation, route }: ChatScreenProps) {
           ) : (
             <View style={styles.headerInfo}>
               <Text style={styles.headerTitle} numberOfLines={1}>
+                {pinMark}
                 {chat?.name ?? 'Chat'}
               </Text>
               <Text
@@ -717,6 +729,9 @@ const createStyles = (c: Palette) =>
       fontSize: 24,
       fontWeight: '700',
       color: c.text,
+    },
+    pinIcon: {
+      fontSize: 15,
     },
     peerAddress: {
       fontSize: 12,

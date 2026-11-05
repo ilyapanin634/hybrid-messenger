@@ -159,11 +159,12 @@ describe('archive tab', () => {
     );
     const buttons = alert.mock.calls[0][2] ?? [];
     expect(buttons.map(button => button.text)).toEqual([
+      'Закрепить',
       'Архивировать',
       'Отмена',
     ]);
     await act(async () => {
-      buttons[0].onPress?.();
+      buttons[1].onPress?.();
     });
 
     expect(save).toHaveBeenCalledWith('a', true);
@@ -176,7 +177,7 @@ describe('archive tab', () => {
       .mockResolvedValue();
     const sheet = jest
       .spyOn(ActionSheetIOS, 'showActionSheetWithOptions')
-      .mockImplementation((_options, callback) => callback(0));
+      .mockImplementation((_options, callback) => callback(1));
     const tree = render();
     act(() => tree.root.findByProps({ testID: 'tab-archive' }).props.onPress());
 
@@ -185,7 +186,9 @@ describe('archive tab', () => {
     });
 
     expect(sheet).toHaveBeenCalledWith(
-      expect.objectContaining({ options: ['Вернуть из архива', 'Отмена'] }),
+      expect.objectContaining({
+        options: ['Закрепить', 'Вернуть из архива', 'Отмена'],
+      }),
       expect.any(Function),
     );
     expect(save).toHaveBeenCalledWith('b', false);

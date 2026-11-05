@@ -36,17 +36,32 @@ export const showAttachMenu = (
   );
 };
 
-/** Меню чата в списке по долгому нажатию. */
-export const showChatMenu = (
-  archived: boolean,
-  onToggleArchive: () => void,
-): void => {
-  const label = archived ? 'Вернуть из архива' : 'Архивировать';
+export type ChatMenuOptions = {
+  archived: boolean;
+  pinned: boolean;
+  onToggleArchive: () => void;
+  onTogglePin: () => void;
+};
+
+/**
+ * Меню чата в списке по долгому нажатию. Пункта два плюс «Отмена», то есть
+ * три кнопки: это предел алерта на Android, поэтому внутренняя шторка не нужна.
+ */
+export const showChatMenu = ({
+  archived,
+  pinned,
+  onToggleArchive,
+  onTogglePin,
+}: ChatMenuOptions): void => {
+  const archiveLabel = archived ? 'Вернуть из архива' : 'Архивировать';
+  const pinLabel = pinned ? 'Открепить' : 'Закрепить';
   if (Platform.OS === 'ios') {
     ActionSheetIOS.showActionSheetWithOptions(
-      { options: [label, 'Отмена'], cancelButtonIndex: 1 },
+      { options: [pinLabel, archiveLabel, 'Отмена'], cancelButtonIndex: 2 },
       index => {
         if (index === 0) {
+          onTogglePin();
+        } else if (index === 1) {
           onToggleArchive();
         }
       },
@@ -57,7 +72,8 @@ export const showChatMenu = (
     'Чат',
     undefined,
     [
-      { text: label, onPress: onToggleArchive },
+      { text: pinLabel, onPress: onTogglePin },
+      { text: archiveLabel, onPress: onToggleArchive },
       { text: 'Отмена', style: 'cancel' },
     ],
     { cancelable: true },

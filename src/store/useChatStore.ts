@@ -21,6 +21,7 @@ import { create } from 'zustand';
 import { DatabaseService } from '../services/DatabaseService';
 import { deleteMedia } from '../services/MediaService';
 import { stopPlayback, usePlayer } from '../services/VoicePlayer';
+import { sortChats } from './chatOrder';
 import { previewText } from './messagePreview';
 import { withReaction, type Reactions } from './reactions';
 import { runRetentionCleanup } from '../services/RetentionService';
@@ -63,6 +64,8 @@ export interface Chat {
   // Ethereum-адрес собеседника, по нему пишем через XMTP.
   peerAddress?: string;
   isArchived?: boolean;
+  // Закреплён в верхней части списка (см. store/chatOrder.ts).
+  isPinned?: boolean;
   // Только у группы: id XMTP-группы. peerAddress у группы нет.
   groupId?: string;
   // Участники группы, кроме нашего кошелька (адреса в checksum-формате).
@@ -80,6 +83,8 @@ export const MESSAGE_PAGE_SIZE = 50;
 
 interface ChatState {
   chats: Chat[];
+  // Адресная книга: адрес в нижнем регистре → ник.
+  contacts: Record<string, string>;
   currentChatId: string | null;
   messages: Record<string, Message[]>;
   // Есть ли в SQLite сообщения старше уже загруженных.
@@ -93,6 +98,9 @@ interface ChatState {
   markChatRead: (chatId: string) => Promise<void>;
   deleteMessage: (chatId: string, messageId: string) => Promise<void>;
   setChatArchived: (chatId: string, archived: boolean) => Promise<void>;
+  setChatPinned: (chatId: string, pinned: boolean) => Promise<void>;
+  // Сохраняет ник адреса и переименовывает личный чат с этим адресом.
+  saveContact: (address: string, nickname: string) => Promise<void>;
   // `countUnread: false` сохраняет входящее, не увеличивая счётчик
   // непрочитанных (история, восстановленная из сети).
   // `optimistic: true` сначала показывает сообщение, потом сохраняет; если
@@ -161,6 +169,7 @@ let reactionQueue: Promise<unknown> = Promise.resolve();
 
 export const useChatStore = create<ChatState>()((set, get) => ({
   chats: [],
+  contacts: {},
   currentChatId: null,
   messages: {},
   hasMoreMessages: {},
@@ -240,6 +249,32 @@ export const useChatStore = create<ChatState>()((set, get) => ({
     set(state => ({
       chats: state.chats.map(chat =>
         chat.id === chatId ? { ...chat, isArchived: archived } : chat,
+      ),
+    }));
+  },
+  setChatPinned: async (chatId, pinned) => {
+    await DatabaseService.setChatPinned(chatId, pinned);
+    set(state => ({
+      chats: sortChats(
+        state.chats.map(chat =>
+          chat.id === chatId ? { ...chat, isPinned: pinned } : chat,
+        ),
+      ),
+    }));
+  },
+  saveContact: async (address, nickname) => {
+    const name = nickname.trim();
+    if (!name) {
+      throw new Error('Nickname must not be empty');
+    }
+    const key = address.toLowerCase();
+    await DatabaseService.saveContact(key, name);
+    set(state => ({
+      contacts: { ...state.contacts, [key]: name },
+      chats: state.chats.map(chat =>
+        !chat.groupId && chat.peerAddress?.toLowerCase() === key
+          ? { ...chat, name }
+          : chat,
       ),
     }));
   },
@@ -325,18 +360,25 @@ export const useChatStore = create<ChatState>()((set, get) => ({
   },
   createChat: async (name, peerAddress) => {
     const chatId = newChatId();
-    const chat: Chat = {
+    // Чат от входящего сообщения создаётся с коротким адресом; если этот
+    // человек уже есть в адресной книге, сразу показываем его ник.
+    const nicknameOf = () =>
+      peerAddress ? get().contacts[peerAddress.toLowerCase()] : undefined;
+    const draft: Chat = {
       id: chatId,
-      name,
+      name: nicknameOf() ?? name,
       lastMessage: '',
       unreadCount: 0,
       peerAddress,
     };
 
-    await DatabaseService.createChat(chat);
+    await DatabaseService.createChat(draft);
 
+    // Ник могли сохранить, пока шла запись: SQLite его уже получил через
+    // UPDATE в saveContact, а чата в памяти тогда ещё не было.
+    const chat = { ...draft, name: nicknameOf() ?? draft.name };
     set(state => ({
-      chats: [chat, ...state.chats],
+      chats: sortChats([chat, ...state.chats]),
       messages: { ...state.messages, [chatId]: [] },
       hasMoreMessages: { ...state.hasMoreMessages, [chatId]: false },
     }));
@@ -354,7 +396,7 @@ export const useChatStore = create<ChatState>()((set, get) => ({
     };
     await DatabaseService.createChat(chat);
     set(state => ({
-      chats: [chat, ...state.chats],
+      chats: sortChats([chat, ...state.chats]),
       messages: { ...state.messages, [chat.id]: [] },
       hasMoreMessages: { ...state.hasMoreMessages, [chat.id]: false },
     }));
@@ -463,17 +505,20 @@ export const useChatStore = create<ChatState>()((set, get) => ({
       console.warn('Retention cleanup failed:', reasonOf(error));
     }
 
-    const chats = await DatabaseService.getAllChats();
+    const chats = sortChats(await DatabaseService.getAllChats());
     // Только последняя страница каждого чата; старое подгружается по запросу.
-    const pages = await Promise.all(
-      chats.map(chat =>
-        DatabaseService.getMessagesForChatPaginated(
-          chat.id,
-          MESSAGE_PAGE_SIZE,
-          0,
+    const [contacts, pages] = await Promise.all([
+      DatabaseService.getContacts(),
+      Promise.all(
+        chats.map(chat =>
+          DatabaseService.getMessagesForChatPaginated(
+            chat.id,
+            MESSAGE_PAGE_SIZE,
+            0,
+          ),
         ),
       ),
-    );
+    ]);
 
     const messages: Record<string, Message[]> = {};
     const hasMoreMessages: Record<string, boolean> = {};
@@ -482,7 +527,7 @@ export const useChatStore = create<ChatState>()((set, get) => ({
       hasMoreMessages[chat.id] = pages[index].length === MESSAGE_PAGE_SIZE;
     });
 
-    set({ chats, messages, hasMoreMessages, loadingOlder: {} });
+    set({ chats, contacts, messages, hasMoreMessages, loadingOlder: {} });
   },
 }));
 

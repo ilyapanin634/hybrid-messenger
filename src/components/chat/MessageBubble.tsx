@@ -15,6 +15,7 @@ import LocationCard from './LocationCard';
 import ReactionPills from './ReactionPills';
 import { avatarColor, formatTime, type MessageItem } from './chatItems';
 import { parseLocation } from '../../services/LocationService';
+import { useChatStore } from '../../store/useChatStore';
 import { useThemedStyles } from '../../theme/useTheme';
 import type { Palette } from '../../theme/colors';
 
@@ -108,7 +109,13 @@ function MessageBubble({
   const location = message.mediaUrl ? null : parseLocation(message.text);
   // В группе у каждого пузыря собеседника свой автор.
   const authorAddress = isGroup ? message.senderId : peerAddress;
-  const authorName = isGroup ? shortAddress(message.senderId) : peerName;
+  // Селектор отдаёт строку: новый контакт перерисует только пузыри этого автора.
+  const authorNickname = useChatStore(state =>
+    isGroup ? state.contacts[message.senderId.toLowerCase()] : undefined,
+  );
+  const authorName = isGroup
+    ? authorNickname ?? shortAddress(message.senderId)
+    : peerName;
 
   const corners = isMine
     ? {

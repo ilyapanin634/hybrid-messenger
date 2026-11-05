@@ -235,6 +235,9 @@ describe('relay queue (mesh store-and-forward)', () => {
       .join('\n');
     expect(statements).toContain('CREATE TABLE IF NOT EXISTS relay_queue');
     expect(statements).toContain('CREATE TABLE IF NOT EXISTS mesh_peers');
+    expect(statements).toContain('CREATE TABLE IF NOT EXISTS contacts');
+    // Старые базы получают колонку миграцией, а не вместе с CREATE TABLE.
+    expect(statements).toContain('ADD COLUMN isPinned');
   });
 
   it('enqueues with bound parameters and keeps an existing entry', async () => {
@@ -316,6 +319,7 @@ describe('first launch and sign-out', () => {
       'DELETE FROM messages;',
       'DELETE FROM chats;',
       'DELETE FROM chat_participants;',
+      'DELETE FROM contacts;',
       'DELETE FROM relay_queue;',
       'DELETE FROM mesh_peers;',
       expect.stringContaining('INSERT OR IGNORE INTO chats'),
@@ -580,6 +584,57 @@ describe('reactions and group chats', () => {
     expect(chats[1].groupId).toBeUndefined();
     expect(chats[1].participants).toBeUndefined();
     expect(execute).toHaveBeenCalledTimes(2);
+  });
+
+  it('reads the pinned flag of a chat as a boolean', async () => {
+    execute
+      .mockResolvedValueOnce({
+        rows: [
+          { id: 'c1', name: 'A', lastMessage: '', isPinned: 1 },
+          { id: 'c2', name: 'B', lastMessage: '', isPinned: 0 },
+        ],
+      })
+      .mockResolvedValueOnce({ rows: [] });
+
+    const chats = await DatabaseService.getAllChats();
+
+    expect(chats.map(chat => chat.isPinned)).toEqual([true, false]);
+  });
+
+  it('stores the pinned flag as 0/1', async () => {
+    await DatabaseService.setChatPinned('c1', true);
+    await DatabaseService.setChatPinned('c1', false);
+
+    expect(execute.mock.calls[0][0]).toContain('SET isPinned = ?');
+    expect(execute.mock.calls[0][1]).toEqual([1, 'c1']);
+    expect(execute.mock.calls[1][1]).toEqual([0, 'c1']);
+  });
+
+  it('saves a contact and renames its direct chat in one transaction', async () => {
+    const tx = { execute: jest.fn(async () => ({ rows: [] })) };
+    serviceDb().transaction.mockImplementation(
+      async (work: (tx: unknown) => Promise<void>) => work(tx),
+    );
+
+    await DatabaseService.saveContact(BOB, 'Боб');
+
+    const key = BOB.toLowerCase();
+    const calls = tx.execute.mock.calls as unknown as [string, unknown[]][];
+    expect(calls[0][0]).toContain('INSERT OR REPLACE INTO contacts');
+    expect(calls[0][1]).toEqual([key, 'Боб']);
+    // Группа с таким же именем не должна переименоваться.
+    expect(calls[1][0]).toContain('groupId IS NULL');
+    expect(calls[1][1]).toEqual(['Боб', key]);
+  });
+
+  it('reads the address book as address -> nickname', async () => {
+    execute.mockResolvedValueOnce({
+      rows: [{ walletAddress: '0xabc', nickname: 'Боб' }],
+    });
+
+    await expect(DatabaseService.getContacts()).resolves.toEqual({
+      '0xabc': 'Боб',
+    });
   });
 
   it('a 1:1 chat is still a single INSERT without a transaction', async () => {

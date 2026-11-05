@@ -46,6 +46,7 @@ export const signOut = async (): Promise<void> => {
 
   useChatStore.setState({
     chats: [],
+    contacts: {},
     messages: {},
     currentChatId: null,
     hiddenRead: false,

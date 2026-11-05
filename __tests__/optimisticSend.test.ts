@@ -63,6 +63,10 @@ const messagesIn = (chatId: string) =>
 
 let insert: jest.SpyInstance;
 
+// Первый hydrate() заменяет чаты в памяти: дожидаемся его, иначе он затрёт
+// состояние, которое готовит тест.
+beforeAll(() => storeReady);
+
 beforeEach(() => {
   jest.clearAllMocks();
   useChatStore.setState({

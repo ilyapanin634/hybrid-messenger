@@ -47,6 +47,8 @@ import type {
 //   • relay_queue (createdAt): выборка живых записей и удаление
 //     просроченных по TTL.
 //   • mesh_peers.address — PRIMARY KEY: поиск ключа по адресу.
+//   • contacts.walletAddress — PRIMARY KEY: адрес в нижнем регистре, чтобы
+//     один кошелёк в разной записи (mesh и checksum) не дал двух контактов.
 // Другие поиски (по статусу, по peerAddress) идут по данным в памяти
 // стора, поэтому отдельные индексы им не нужны.
 
@@ -255,6 +257,21 @@ export const DatabaseService = {
       );
     `);
 
+    // Закреплён ли чат; порядок считает стор (store/chatOrder.ts).
+    await addColumnIfMissing(
+      database,
+      'chats',
+      'isPinned',
+      'INTEGER NOT NULL DEFAULT 0',
+    );
+    // Локальная адресная книга: ник знает только этот телефон.
+    await database.execute(`
+      CREATE TABLE IF NOT EXISTS contacts (
+        walletAddress TEXT PRIMARY KEY,
+        nickname TEXT NOT NULL
+      );
+    `);
+
     await database.execute(
       'CREATE INDEX IF NOT EXISTS messages_chatId_timestamp_idx ON messages (chatId, timestamp);',
     );
@@ -307,6 +324,8 @@ export const DatabaseService = {
       await tx.execute('DELETE FROM messages;');
       await tx.execute('DELETE FROM chats;');
       await tx.execute('DELETE FROM chat_participants;');
+      // Ники — данные прежней личности, новая не должна их наследовать.
+      await tx.execute('DELETE FROM contacts;');
       await tx.execute('DELETE FROM relay_queue;');
       await tx.execute('DELETE FROM mesh_peers;');
       await tx.execute(
@@ -536,6 +555,44 @@ export const DatabaseService = {
     ]);
   },
 
+  setChatPinned: async (chatId: string, pinned: boolean): Promise<void> => {
+    await getDatabase().execute('UPDATE chats SET isPinned = ? WHERE id = ?;', [
+      pinned ? 1 : 0,
+      chatId,
+    ]);
+  },
+
+  /**
+   * Сохраняет ник и сразу переименовывает личный чат с этим адресом. Ник
+   * пишется прямо в chats.name: это имя читают поиск, уведомления, экран
+   * создания группы и аватары, и каждому из них не нужен отдельный поиск в
+   * contacts. Одна транзакция: контакт и имя чата не разойдутся при сбое.
+   */
+  saveContact: async (address: string, nickname: string): Promise<void> => {
+    const walletAddress = address.toLowerCase();
+    await getDatabase().transaction(async tx => {
+      await tx.execute(
+        'INSERT OR REPLACE INTO contacts (walletAddress, nickname) VALUES (?, ?);',
+        [walletAddress, nickname],
+      );
+      // lower(): у чатов из mesh и из AddContact адрес в разном регистре.
+      await tx.execute(
+        'UPDATE chats SET name = ? WHERE lower(peerAddress) = ? AND groupId IS NULL;',
+        [nickname, walletAddress],
+      );
+    });
+  },
+
+  /** Все ники: адрес в нижнем регистре → ник. */
+  getContacts: async (): Promise<Record<string, string>> => {
+    const result = await getDatabase().execute(
+      'SELECT walletAddress, nickname FROM contacts;',
+    );
+    return Object.fromEntries(
+      result.rows.map(row => [String(row.walletAddress), String(row.nickname)]),
+    );
+  },
+
   setUnreadCount: async (
     chatId: string,
     unreadCount: number,
@@ -714,7 +771,7 @@ export const DatabaseService = {
   getAllChats: async (): Promise<Chat[]> => {
     const database = getDatabase();
     const result = await database.execute(
-      'SELECT id, name, lastMessage, unreadCount, peerAddress, isArchived, groupId FROM chats ORDER BY updatedAt DESC;',
+      'SELECT id, name, lastMessage, unreadCount, peerAddress, isArchived, isPinned, groupId FROM chats ORDER BY updatedAt DESC;',
     );
     // Все участники одним запросом, а не по запросу на каждую группу.
     const members = await database.execute(
@@ -737,6 +794,7 @@ export const DatabaseService = {
         unreadCount: Number(row.unreadCount ?? 0),
         peerAddress: row.peerAddress ? String(row.peerAddress) : undefined,
         isArchived: Number(row.isArchived ?? 0) === 1,
+        isPinned: Number(row.isPinned ?? 0) === 1,
       };
       if (row.groupId) {
         chat.groupId = String(row.groupId);

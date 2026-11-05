@@ -4,7 +4,11 @@ import { AppState } from 'react-native';
 import NetInfo from '@react-native-community/netinfo';
 import notifee from '@notifee/react-native';
 import * as AsyncStorageMock from '@react-native-async-storage/async-storage';
-import { useChatStore, type Message } from '../src/store/useChatStore';
+import {
+  storeReady,
+  useChatStore,
+  type Message,
+} from '../src/store/useChatStore';
 import { DatabaseService } from '../src/services/DatabaseService';
 import * as XMTPService from '../src/services/XMTPService';
 import * as MeshService from '../src/services/MeshService';
@@ -96,6 +100,10 @@ const incoming = (
   text: 'hello',
   ...overrides,
 });
+
+// Первый hydrate() заменяет чаты в памяти: дожидаемся его, иначе он затрёт
+// состояние, которое готовит тест.
+beforeAll(() => storeReady);
 
 beforeEach(() => {
   jest.clearAllMocks();

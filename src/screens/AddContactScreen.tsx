@@ -1,5 +1,6 @@
-import React, { useRef, useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import {
+  Alert,
   KeyboardAvoidingView,
   Platform,
   StyleSheet,
@@ -10,6 +11,11 @@ import {
 import { SafeAreaView } from 'react-native-safe-area-context';
 import type { NativeStackScreenProps } from '@react-navigation/native-stack';
 import { getAddress, isAddress } from 'ethers';
+import {
+  EnsResolveError,
+  isEnsName,
+  resolveEnsName,
+} from '../services/EnsService';
 import { useChatStore } from '../store/useChatStore';
 import type { RootStackParamList } from '../navigation/types';
 import { useTheme, useThemedStyles } from '../theme/useTheme';
@@ -20,6 +26,9 @@ type AddContactScreenProps = NativeStackScreenProps<
   RootStackParamList,
   'AddContact'
 >;
+
+// Столько же, сколько у названия группы: длиннее в строке списка не прочитать.
+const MAX_NICKNAME = 64;
 
 // Возвращает адрес с контрольной суммой EIP-55 или null, если `input` не
 // валидный Ethereum-адрес. Только локально: в сеть ничего не уходит.
@@ -34,12 +43,75 @@ export const normalizePeerAddress = (input: string): string | null => {
 const shortAddress = (address: string) =>
   `${address.slice(0, 6)}…${address.slice(-4)}`;
 
+type Recipient = { address: string; ensName?: string };
+
+/** Ошибка ввода: её текст показывается пользователю как есть. */
+class InvalidAddressError extends Error {}
+
+const toRecipient = async (input: string): Promise<Recipient> => {
+  if (isEnsName(input)) {
+    const { name, address } = await resolveEnsName(input);
+    return { address, ensName: name };
+  }
+  const address = normalizePeerAddress(input);
+  if (!address) {
+    throw new InvalidAddressError(
+      'Введите адрес кошелька (0x и 40 hex-символов) или имя .eth.',
+    );
+  }
+  return { address };
+};
+
+// Публичный узел может ответить чем угодно, а сообщения пойдут на этот адрес,
+// поэтому человек видит его целиком до сохранения. onDismiss срабатывает только
+// на Android (касание мимо окна); на iOS окно закрывается лишь кнопками.
+const confirmEnsAddress = (name: string, address: string): Promise<boolean> =>
+  new Promise(resolve => {
+    Alert.alert(
+      `Добавить ${name}?`,
+      `Этому имени соответствует адрес:\n${address}`,
+      [
+        { text: 'Отмена', style: 'cancel', onPress: () => resolve(false) },
+        { text: 'Добавить', onPress: () => resolve(true) },
+      ],
+      { cancelable: true, onDismiss: () => resolve(false) },
+    );
+  });
+
+// Ник (или имя ENS, если своего нет) записывается в адресную книгу первым:
+// createChat и переименование уже открытого чата берут его оттуда.
+const saveRecipient = async (
+  { address, ensName }: Recipient,
+  typedName: string,
+): Promise<string> => {
+  // Имя ENS — только запасной вариант: человек просил открыть чат, а не
+  // переименовать контакт, которого он уже назвал сам.
+  const known = useChatStore.getState().contacts[address.toLowerCase()];
+  const nickname = typedName.trim() || (known ? undefined : ensName);
+  if (nickname) {
+    await useChatStore.getState().saveContact(address, nickname);
+  }
+  // Читаем стор сейчас, а не `chats` из рендера: чат мог появиться с тех пор
+  // (входящее сообщение с этого адреса).
+  const store = useChatStore.getState();
+  const existing = store.chats.find(
+    chat => chat.peerAddress?.toLowerCase() === address.toLowerCase(),
+  );
+  if (existing) {
+    return existing.id;
+  }
+  const chat = await store.createChat(
+    nickname ?? shortAddress(address),
+    address,
+  );
+  return chat.id;
+};
+
 export default function AddContactScreen({
   navigation,
 }: AddContactScreenProps) {
   const styles = useThemedStyles(createStyles);
   const { colors } = useTheme();
-  const createChat = useChatStore(state => state.createChat);
   const [address, setAddress] = useState('');
   const [name, setName] = useState('');
   const [error, setError] = useState<string | null>(null);
@@ -47,46 +119,57 @@ export default function AddContactScreen({
   // `saving` — это state, поэтому второй тап в том же кадре всё ещё видит false
   // и создал бы тот же контакт дважды. Ref меняется синхронно.
   const submitting = useRef(false);
+  // Поиск ENS идёт секунды: если человек ушёл с экрана, не показываем ему
+  // подтверждение и не открываем чат поверх того экрана, где он теперь.
+  const left = useRef(false);
+  useEffect(
+    () => () => {
+      left.current = true;
+    },
+    [],
+  );
 
   const canSubmit = address.trim().length > 0 && !saving;
+
+  const unlock = () => {
+    setSaving(false);
+    submitting.current = false;
+  };
 
   const addContact = async () => {
     if (submitting.current) {
       return;
     }
-    const peerAddress = normalizePeerAddress(address);
-    if (!peerAddress) {
-      setError(
-        'Enter a valid wallet address (0x followed by 40 hex characters).',
-      );
-      return;
-    }
-
-    // Читаем стор сейчас, а не `chats` из рендера: чат мог появиться с тех пор
-    // (входящее сообщение с этого адреса).
-    const existing = useChatStore
-      .getState()
-      .chats.find(
-        chat => chat.peerAddress?.toLowerCase() === peerAddress.toLowerCase(),
-      );
-    if (existing) {
-      navigation.replace('Chat', { chatId: existing.id });
-      return;
-    }
-
     submitting.current = true;
     setSaving(true);
     setError(null);
     try {
-      const chat = await createChat(
-        name.trim() || shortAddress(peerAddress),
-        peerAddress,
+      const recipient = await toRecipient(address);
+      if (left.current) {
+        return;
+      }
+      if (
+        recipient.ensName &&
+        !(await confirmEnsAddress(recipient.ensName, recipient.address))
+      ) {
+        unlock();
+        return;
+      }
+      if (left.current) {
+        return;
+      }
+      const chatId = await saveRecipient(recipient, name);
+      navigation.replace('Chat', { chatId });
+    } catch (failure) {
+      const shown =
+        failure instanceof InvalidAddressError ||
+        failure instanceof EnsResolveError;
+      setError(
+        shown
+          ? failure.message
+          : 'Не удалось сохранить контакт. Попробуйте ещё раз.',
       );
-      navigation.replace('Chat', { chatId: chat.id });
-    } catch {
-      setError('Could not save the contact. Please try again.');
-      setSaving(false);
-      submitting.current = false;
+      unlock();
     }
   };
 
@@ -98,17 +181,30 @@ export default function AddContactScreen({
           onPress={() => navigation.goBack()}
           hitSlop={{ top: 8, bottom: 8, left: 8, right: 8 }}
           accessibilityRole="button"
-          accessibilityLabel="Back to chats"
+          accessibilityLabel="Назад к чатам"
         >
-          <Text style={styles.backButtonText}>‹ Back</Text>
+          <Text style={styles.backButtonText}>‹ Назад</Text>
         </PressableScale>
-        <Text style={styles.headerTitle}>New contact</Text>
+        <Text style={styles.headerTitle}>Новый контакт</Text>
       </View>
       <KeyboardAvoidingView
         style={styles.form}
         behavior={Platform.OS === 'ios' ? 'padding' : undefined}
       >
-        <Text style={styles.label}>Wallet address</Text>
+        <Text style={styles.label}>Имя (Никнейм)</Text>
+        <TextInput
+          style={styles.input}
+          value={name}
+          onChangeText={setName}
+          placeholder="Алиса"
+          placeholderTextColor={colors.textSecondary}
+          maxLength={MAX_NICKNAME}
+          returnKeyType="next"
+          autoFocus
+          testID="name-input"
+        />
+
+        <Text style={styles.label}>Адрес кошелька (0x... или ENS)</Text>
         <TextInput
           style={[
             styles.input,
@@ -120,12 +216,13 @@ export default function AddContactScreen({
             setAddress(text);
             setError(null);
           }}
-          placeholder="0x…"
+          placeholder="0x… или alice.eth"
           placeholderTextColor={colors.textSecondary}
           autoCapitalize="none"
           autoCorrect={false}
           spellCheck={false}
-          autoFocus
+          returnKeyType="done"
+          onSubmitEditing={canSubmit ? addContact : undefined}
           testID="address-input"
         />
         {error ? (
@@ -134,21 +231,10 @@ export default function AddContactScreen({
           </Text>
         ) : (
           <Text style={styles.hint}>
-            Messages to this contact are sent over XMTP to this address.
+            Ник виден только на этом телефоне. Для имени .eth приложение один
+            раз обратится к публичному узлу Ethereum.
           </Text>
         )}
-
-        <Text style={styles.label}>Name (optional)</Text>
-        <TextInput
-          style={styles.input}
-          value={name}
-          onChangeText={setName}
-          placeholder="Alice"
-          placeholderTextColor={colors.textSecondary}
-          returnKeyType="done"
-          onSubmitEditing={canSubmit ? addContact : undefined}
-          testID="name-input"
-        />
 
         <PressableScale
           style={[styles.addButton, !canSubmit && styles.addButtonDisabled]}
@@ -157,7 +243,9 @@ export default function AddContactScreen({
           accessibilityRole="button"
           testID="add-button"
         >
-          <Text style={styles.addButtonText}>{saving ? 'Adding…' : 'Add'}</Text>
+          <Text style={styles.addButtonText}>
+            {saving ? 'Добавляем…' : 'Добавить'}
+          </Text>
         </PressableScale>
       </KeyboardAvoidingView>
     </SafeAreaView>

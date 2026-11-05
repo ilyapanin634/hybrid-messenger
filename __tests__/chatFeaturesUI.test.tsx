@@ -374,6 +374,46 @@ describe('group chat screen', () => {
     );
   });
 
+  it('names a group author after the address book entry', () => {
+    useChatStore.setState({
+      contacts: { [ALICE.toLowerCase()]: 'Маша' },
+      messages: {
+        c1: [],
+        g1: [
+          msg({ id: 'a1', chatId: 'g1', senderId: ALICE }),
+          msg({ id: 'b1', chatId: 'g1', senderId: BOB }),
+        ],
+      },
+    });
+    const tree = renderChat('g1');
+
+    expect(tree.root.findByProps({ testID: 'author-a1' }).props.children).toBe(
+      'Маша',
+    );
+    expect(tree.root.findByProps({ testID: 'author-b1' }).props.children).toBe(
+      '0x2222…2222',
+    );
+    act(() => useChatStore.setState({ contacts: {} }));
+  });
+
+  it.each(['c1', 'g1'])('marks the pinned chat %s in its header', chatId => {
+    const pin = (pinned: boolean) =>
+      useChatStore.setState(state => ({
+        chats: state.chats.map(chat =>
+          chat.id === chatId ? { ...chat, isPinned: pinned } : chat,
+        ),
+      }));
+    useChatStore.setState({ messages: { c1: [], g1: [] } });
+    const tree = renderChat(chatId);
+    expect(tree.root.findAllByProps({ testID: 'chat-pin-icon' })).toEqual([]);
+
+    act(() => pin(true));
+    expect(
+      tree.root.findAllByProps({ testID: 'chat-pin-icon' }).length,
+    ).toBeGreaterThan(0);
+    act(() => pin(false));
+  });
+
   it('a 1:1 chat has no author labels and no member count', () => {
     useChatStore.setState({ messages: { c1: [msg({ id: 'a1' })], g1: [] } });
     const tree = renderChat('c1');

@@ -32,6 +32,7 @@ type ChatRowProps = {
   item: Chat;
   onOpen: (chatId: string) => void;
   onToggleArchive: (chat: Chat) => void;
+  onTogglePin: (chat: Chat) => void;
 };
 
 // Мемоизирован: новое сообщение в одном чате перерисовывает только его строку.
@@ -39,6 +40,7 @@ const ChatRow = React.memo(function ChatRowView({
   item,
   onOpen,
   onToggleArchive,
+  onTogglePin,
 }: ChatRowProps) {
   const styles = useThemedStyles(createStyles);
   const { colors } = useTheme();
@@ -54,7 +56,13 @@ const ChatRow = React.memo(function ChatRowView({
       onLongPress={
         isSaved
           ? undefined
-          : () => showChatMenu(!!item.isArchived, () => onToggleArchive(item))
+          : () =>
+              showChatMenu({
+                archived: !!item.isArchived,
+                pinned: !!item.isPinned,
+                onToggleArchive: () => onToggleArchive(item),
+                onTogglePin: () => onTogglePin(item),
+              })
       }
       testID={`chat-row-${item.id}`}
     >
@@ -74,6 +82,11 @@ const ChatRow = React.memo(function ChatRowView({
           <Text style={styles.chatName} numberOfLines={1}>
             {item.name}
           </Text>
+          {item.isPinned ? (
+            <Text style={styles.pinIcon} testID={`pin-icon-${item.id}`}>
+              📌
+            </Text>
+          ) : null}
           {isGroup ? (
             <Text style={styles.groupTag} testID={`group-size-${item.id}`}>
               {membersLabel(groupSize(item.participants))}
@@ -114,6 +127,7 @@ export default function ChatListScreen() {
   const navigation = useNavigation<ChatListNavigationProp>();
   const allChats = useChatStore(state => state.chats);
   const setChatArchived = useChatStore(state => state.setChatArchived);
+  const setChatPinned = useChatStore(state => state.setChatPinned);
   const [showArchive, setShowArchive] = useState(false);
   const archivedCount = useMemo(
     () => allChats.filter(chat => chat.isArchived).length,
@@ -146,6 +160,15 @@ export default function ChatListScreen() {
     [setChatArchived],
   );
 
+  const togglePin = useCallback(
+    (chat: Chat) => {
+      setChatPinned(chat.id, !chat.isPinned).catch(() => {
+        console.warn('Failed to change the pinned state of a chat');
+      });
+    },
+    [setChatPinned],
+  );
+
   const openChat = useCallback(
     (chatId: string) => navigation.navigate('Chat', { chatId }),
     [navigation],
@@ -153,9 +176,14 @@ export default function ChatListScreen() {
 
   const renderChat = useCallback(
     ({ item }: { item: Chat }) => (
-      <ChatRow item={item} onOpen={openChat} onToggleArchive={toggleArchive} />
+      <ChatRow
+        item={item}
+        onOpen={openChat}
+        onToggleArchive={toggleArchive}
+        onTogglePin={togglePin}
+      />
     ),
-    [openChat, toggleArchive],
+    [openChat, toggleArchive, togglePin],
   );
 
   return (
@@ -403,6 +431,10 @@ const createStyles = (c: Palette) =>
       fontSize: 16,
       fontWeight: '600',
       color: c.text,
+    },
+    pinIcon: {
+      marginLeft: 6,
+      fontSize: 12,
     },
     groupTag: {
       marginLeft: 6,
