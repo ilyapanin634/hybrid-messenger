@@ -378,10 +378,10 @@ describe('IPFS files (task 3)', () => {
 
     const status = await sendMediaMessage('chat-a', {
       uri: 'file:///picker/film.mp4',
-      name: 'film.mp4',
-      mime: 'video/mp4',
+      name: 'report.zip',
+      mime: 'application/zip',
       size: 3 * 1024 * 1024,
-      kind: 'video',
+      kind: 'file',
     });
 
     expect(status).toBe('sent');

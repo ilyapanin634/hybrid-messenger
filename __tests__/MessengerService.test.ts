@@ -441,6 +441,9 @@ describe('Saved Messages', () => {
 });
 
 describe('sendMediaMessage', () => {
+  const fsMock = FileSystem as unknown as {
+    files: Map<string, { size: number; base64: string }>;
+  };
   const xmtpMediaSend = XMTPService.sendMediaMessage as jest.Mock;
   const file = (size: number): PickedMedia => ({
     uri: 'file:///cache/report.pdf',
@@ -505,11 +508,16 @@ describe('sendMediaMessage', () => {
       mime: 'video/quicktime',
       size,
       kind: 'video',
-      compressible: true,
     });
     beforeEach(() => (VideoCompressor.compress as jest.Mock).mockClear());
 
-    it('fits a video over the 10 MB limit, and sends the compressed copy', async () => {
+    const compressedTo = (size: number) => async () => {
+      const uri = 'file:///data/cache/big.mp4';
+      fsMock.files.set(uri, { size, base64: '' });
+      return uri;
+    };
+
+    it('sends the compressed copy of a video that was over the limit', async () => {
       setNetwork(true, true);
       xmtpMediaSend.mockResolvedValue('id');
 
@@ -538,23 +546,41 @@ describe('sendMediaMessage', () => {
       );
     });
 
-    it('still refuses when even the original cannot be compressed', async () => {
+    it('refuses a video still over 700 KB, saving nothing and removing the copy', async () => {
+      setNetwork(true, true);
+      (VideoCompressor.compress as jest.Mock).mockImplementationOnce(
+        compressedTo(3 * 1024 * 1024),
+      );
+
+      const attempt = sendMediaMessage('xmtp-chat', gallery(9 * 1024 * 1024));
+
+      await expect(attempt).rejects.toThrow(
+        'Видео слишком большое для передачи по сети. Попробуйте более короткий ролик',
+      );
+      expect(xmtpMediaSend).not.toHaveBeenCalled();
+      expect(insertSpy).not.toHaveBeenCalled();
+      expect(fsMock.files.has('file:///data/cache/big.mp4')).toBe(false);
+    });
+
+    it('never falls back to the original, which may carry GPS data', async () => {
       setNetwork(true, true);
       (VideoCompressor.compress as jest.Mock).mockRejectedValueOnce(
         new Error('codec'),
       );
 
       await expect(
-        sendMediaMessage('xmtp-chat', gallery(12 * 1024 * 1024)),
+        sendMediaMessage('xmtp-chat', gallery(5000)),
       ).rejects.toBeInstanceOf(MediaSendError);
+      expect(xmtpMediaSend).not.toHaveBeenCalled();
+      expect(insertSpy).not.toHaveBeenCalled();
     });
 
-    it('does not compress offline: the file could not leave anyway', async () => {
+    it('compresses offline too: the retry queue would send the original later', async () => {
       setNetwork(false, false);
 
       await sendMediaMessage('xmtp-chat', gallery(50)).catch(() => {});
 
-      expect(VideoCompressor.compress).not.toHaveBeenCalled();
+      expect(VideoCompressor.compress).toHaveBeenCalledTimes(1);
     });
 
     it('keeps the original in Saved Messages', async () => {

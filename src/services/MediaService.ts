@@ -23,19 +23,22 @@ export type PickedMedia = {
   // Байты.
   size: number;
   kind: MediaKind;
-  // Фото и видео из галереи можно пережать. Документ — нет: «Файл» человек
-  // выбирает, когда нужен именно этот файл без изменений.
-  compressible?: boolean;
 };
 
 // Фото уменьшаются ещё при выборе: XMTP передаёт небольшие вложения прямо в сообщении.
 const PHOTO_MAX_SIDE = 1600;
 const PHOTO_QUALITY = 0.8;
 
-// Сжатие перед отправкой. Работает только на телефоне, файл никуда не уходит.
-// 720p при 1.5 Мбит/с: пять секунд видео — около 1 МБ.
-const VIDEO_MAX_SIDE = 1280;
-const VIDEO_BITRATE = 1_500_000;
+// Сжатие перед отправкой, только на телефоне. Файл должен уместиться прямо в
+// сообщение XMTP (700 КБ): внешний узел IPFS мы не используем.
+// 480p при 300 кбит/с. Звук библиотека копирует как есть (обычно ~128 кбит/с),
+// поэтому в лимит входит около 12 секунд. Чуть не уместившееся видео
+// пережимается второй раз при 180 кбит/с: так проходят 15 секунд.
+const VIDEO_MAX_SIDE = 854;
+const VIDEO_BITRATES = [300_000, 180_000];
+// Второй проход сокращает файл максимум примерно на четверть: если превышение
+// больше, не заставляем человека ждать ещё раз.
+const VIDEO_RETRY_MAX_OVERSHOOT = 1.4;
 const SEND_PHOTO_MAX_SIDE = 1280;
 const SEND_PHOTO_QUALITY = 0.75;
 
@@ -110,7 +113,6 @@ const pickFromGallery = async (
     mime,
     size: asset.fileSize ?? (await sizeOf(asset.uri)),
     kind: mediaType === 'photo' ? 'image' : 'video',
-    compressible: true,
   };
 };
 
@@ -154,58 +156,108 @@ export const discardCompressed = async (media: PickedMedia): Promise<void> => {
 const samePath = (a: string, b: string) =>
   a.replace(/^file:\/+/, '/') === b.replace(/^file:\/+/, '/');
 
-const compressFile = (media: PickedMedia): Promise<string> =>
-  media.kind === 'video'
-    ? VideoCompressor.compress(media.uri, {
+// Выбранное через «Файл» приходит как content://, а компрессор читает файлы.
+const toLocalFile = async (media: PickedMedia): Promise<string> => {
+  if (!media.uri.startsWith('content://')) {
+    return media.uri;
+  }
+  const to = `${FileSystem.cacheDirectory}source-${Date.now()}-${safeFileName(
+    media.name,
+  )}`;
+  await FileSystem.copyAsync({ from: media.uri, to });
+  return to;
+};
+
+// Результат одного прохода сжатия; null, если библиотека вернула исходник.
+const compressOnce = async (
+  source: string,
+  media: PickedMedia,
+  videoBitrate: number,
+): Promise<PickedMedia | null> => {
+  const isVideo = media.kind === 'video';
+  const output = await (isVideo
+    ? VideoCompressor.compress(source, {
         compressionMethod: 'manual',
         maxSize: VIDEO_MAX_SIDE,
-        bitrate: VIDEO_BITRATE,
+        bitrate: videoBitrate,
       })
-    : ImageCompressor.compress(media.uri, {
+    : ImageCompressor.compress(source, {
         compressionMethod: 'manual',
         maxWidth: SEND_PHOTO_MAX_SIDE,
         maxHeight: SEND_PHOTO_MAX_SIDE,
         quality: SEND_PHOTO_QUALITY,
         output: 'jpg',
-      });
+      }));
+  const uri = output.startsWith('file://') ? output : `file://${output}`;
+  // В исходнике остались метаданные, и удалять его нельзя: это не наша копия.
+  if (samePath(uri, source)) {
+    return null;
+  }
+  const size = await sizeOf(uri);
+  if (size <= 0) {
+    await discardCompressed({ ...media, uri });
+    return null;
+  }
+  return {
+    ...media,
+    uri,
+    size,
+    mime: isVideo ? 'video/mp4' : 'image/jpeg',
+    name: withExtension(media.name, isVideo ? 'mp4' : 'jpg'),
+  };
+};
+
+const compressVideo = async (
+  source: string,
+  media: PickedMedia,
+  maxVideoBytes: number,
+): Promise<PickedMedia | null> => {
+  const [firstBitrate, ...others] = VIDEO_BITRATES;
+  let result = await compressOnce(source, media, firstBitrate);
+  for (const bitrate of others) {
+    if (
+      !result ||
+      result.size <= maxVideoBytes ||
+      result.size > maxVideoBytes * VIDEO_RETRY_MAX_OVERSHOOT
+    ) {
+      break;
+    }
+    await discardCompressed(result);
+    result = await compressOnce(source, media, bitrate);
+  }
+  return result;
+};
 
 /**
- * Пережимает фото или видео из галереи перед отправкой. Любая неудача не
- * мешает отправке: остаётся исходный файл, а лимиты размера проверяются уже
- * после этого шага. GIF не трогаем: JPEG убил бы анимацию.
+ * Готовит фото или видео к отправке: сжимает и заодно убирает все метаданные,
+ * включая GPS (см. patches/react-native-compressor). Поэтому откатываться на
+ * исходный файл нельзя: при сбое возвращается null и отправлять нечего, иначе
+ * координаты съёмки ушли бы собеседнику. Перекодированный файл берём всегда,
+ * даже если он не меньше исходного. GIF не трогаем: JPEG убил бы анимацию, а
+ * EXIF в этом формате нет. Остальное (документы, голосовые) идёт без изменений.
  */
 export const compressForSending = async (
   media: PickedMedia,
-): Promise<PickedMedia> => {
-  if (!media.compressible || media.mime === 'image/gif') {
+  maxVideoBytes: number,
+): Promise<PickedMedia | null> => {
+  const isVisual = media.kind === 'image' || media.kind === 'video';
+  if (!isVisual || media.mime === 'image/gif') {
     return media;
   }
+  let source: string | null = null;
   try {
-    const output = await compressFile(media);
-    const uri = output.startsWith('file://') ? output : `file://${output}`;
-    // Если сжать не вышло, библиотека возвращает путь исходника: это не копия,
-    // удалять её нельзя, иначе отправлять будет нечего.
-    if (samePath(uri, media.uri)) {
-      return media;
-    }
-    const size = await sizeOf(uri);
-    if (size <= 0 || size >= media.size) {
-      // Уже достаточно маленький файл сжатие могло только увеличить.
-      await discardCompressed({ ...media, uri });
-      return media;
-    }
-    const isVideo = media.kind === 'video';
-    return {
-      ...media,
-      uri,
-      size,
-      mime: isVideo ? 'video/mp4' : 'image/jpeg',
-      name: withExtension(media.name, isVideo ? 'mp4' : 'jpg'),
-    };
+    source = await toLocalFile(media);
+    return media.kind === 'video'
+      ? await compressVideo(source, media, maxVideoBytes)
+      : await compressOnce(source, media, 0);
   } catch {
     // Без текста ошибки: в нём может оказаться путь к файлу.
-    console.warn('Media compression failed; sending the original');
-    return media;
+    console.warn('Media compression failed');
+    return null;
+  } finally {
+    if (source && source !== media.uri) {
+      await discardCompressed({ ...media, uri: source });
+    }
   }
 };
 

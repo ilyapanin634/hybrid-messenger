@@ -1,0 +1,159 @@
+diff --git a/node_modules/react-native-compressor/ios/Video/VideoMain.swift b/node_modules/react-native-compressor/ios/Video/VideoMain.swift
+--- a/node_modules/react-native-compressor/ios/Video/VideoMain.swift
++++ b/node_modules/react-native-compressor/ios/Video/VideoMain.swift
+@@ -344,13 +344,8 @@
+             ]
+         }
+ 
+-        // Preserve source metadata (location, creation date, etc.) by forwarding
+-        // every available metadata format to the writer.
+-        var preservedMetadata: [AVMetadataItem] = asset.metadata
+-        for format in asset.availableMetadataFormats {
+-            preservedMetadata.append(contentsOf: asset.metadata(forFormat: format))
+-        }
+-        exporter.metadata = preservedMetadata
++        // HybridMessenger: метаданные исходника (место, дата съёмки) не переносим.
++        exporter.metadata = []
+ 
+         compressorExports[uuid] = exporter
+         exporter.export(progressHandler: { (progress) in
+diff --git a/node_modules/react-native-compressor/ios/Image/ImageCompressor.swift b/node_modules/react-native-compressor/ios/Image/ImageCompressor.swift
+--- a/node_modules/react-native-compressor/ios/Image/ImageCompressor.swift
++++ b/node_modules/react-native-compressor/ios/Image/ImageCompressor.swift
+@@ -186,9 +186,7 @@
+             }
+         }
+         
+-        if let _actualImagePath = actualImagePath {
+-            data = copyExifInfo(actualImagePath: _actualImagePath, image: UIImage(data: data) ?? image, data: data)
+-        }
++        // HybridMessenger: метаданные (GPS и прочее) не копируем.
+         
+         if isBase64 {
+             return data.base64EncodedString(options: [])
+diff --git a/node_modules/react-native-compressor/android/src/main/java/com/reactnativecompressor/Image/ImageCompressor.kt b/node_modules/react-native-compressor/android/src/main/java/com/reactnativecompressor/Image/ImageCompressor.kt
+--- a/node_modules/react-native-compressor/android/src/main/java/com/reactnativecompressor/Image/ImageCompressor.kt
++++ b/node_modules/react-native-compressor/android/src/main/java/com/reactnativecompressor/Image/ImageCompressor.kt
+@@ -87,9 +87,9 @@
+                 }
+             }
+             compressedExif.saveAttributes()
+-            Log.i(TAG, "copyExifInfo copied $copied tags from $sourcePath -> $outPath")
++            Log.i(TAG, "copyExifInfo copied $copied tags")
+         } catch (e: Exception) {
+-            Log.w(TAG, "copyExifInfo failed for $imagePath", e)
++            Log.w(TAG, "copyExifInfo failed")
+         }
+     }
+ 
+@@ -107,8 +107,7 @@
+                     imageDataByteArrayOutputStream.writeTo(fos)
+                 }
+ 
+-                copyExifInfo(imagePath!!, outputUri)
+-
++                // HybridMessenger: метаданные (GPS и прочее) не копируем.
+                 return getRNFileUrl(outputUri)
+             } catch (e: Exception) {
+                 e.printStackTrace()
+@@ -162,12 +161,9 @@
+       var scaledBitmap: Bitmap? = correctImageOrientation(resizedImage, imagePathNew)
+       val imageDataByteArrayOutputStream = compress(scaledBitmap, options.output, options.quality, options.disablePngTransparency)
+       val compressedImagePath = encodeImage(imageDataByteArrayOutputStream, isBase64, options.output.toString(), imagePath, reactContext)
+-      if (isCompressedSizeLessThanActualFile(imagePath!!, compressedImagePath)) {
+-          return compressedImagePath
+-      } else {
+-          MediaCache.deleteFile(compressedImagePath!!)
+-          return slashifyFilePath(imagePath)
+-      }
++      // HybridMessenger: всегда отдаём перекодированный файл, даже если он не
++      // меньше исходника: в исходнике остались бы метаданные.
++      return compressedImagePath
+     }
+ 
+   fun isCompressedSizeLessThanActualFile(sourceFileUrl: String,compressedFileUrl: String?): Boolean {
+diff --git a/node_modules/react-native-compressor/android/src/main/java/com/reactnativecompressor/Utils/MediaCache.kt b/node_modules/react-native-compressor/android/src/main/java/com/reactnativecompressor/Utils/MediaCache.kt
+--- a/node_modules/react-native-compressor/android/src/main/java/com/reactnativecompressor/Utils/MediaCache.kt
++++ b/node_modules/react-native-compressor/android/src/main/java/com/reactnativecompressor/Utils/MediaCache.kt
+@@ -10,7 +10,7 @@
+         if (imagePath != null) {
+             // Your code to add the imagePath to a list or perform other actions if needed.
+             completedImagePaths.add(imagePath)
+-            Log.d(TAG, "Successfully added image path: $imagePath")
++            Log.d(TAG, "Successfully added image path")
+         }
+     }
+ 
+@@ -29,15 +29,15 @@
+                 val file = File(imagePath)
+                 if (file.exists()) {
+                     if (file.delete()) {
+-                        Log.d(TAG, "Successfully deleted image file: $imagePath")
++                        Log.d(TAG, "Successfully deleted image file")
+                     } else {
+-                        Log.d(TAG, "Failed to delete image file: $imagePath")
++                        Log.d(TAG, "Failed to delete image file")
+                     }
+                 } else {
+-                    Log.d(TAG, "Image file not found: $imagePath")
++                    Log.d(TAG, "Image file not found")
+                 }
+             } else {
+-                Log.d(TAG, "Image path not found in the completedImagePaths list: $imagePath")
++                Log.d(TAG, "Image path not found in the completedImagePaths list")
+             }
+         }
+     }
+@@ -48,12 +48,12 @@
+             val file = File(imagePath)
+             if (file.exists()) {
+                 if (file.delete()) {
+-                    Log.d(TAG, "Successfully deleted image file during cache cleanup: $imagePath")
++                    Log.d(TAG, "Successfully deleted image file during cache cleanup")
+                 } else {
+-                    Log.d(TAG, "Failed to delete image file during cache cleanup: $imagePath")
++                    Log.d(TAG, "Failed to delete image file during cache cleanup")
+                 }
+             } else {
+-                Log.d(TAG, "Image file not found during cache cleanup: $imagePath")
++                Log.d(TAG, "Image file not found during cache cleanup")
+             }
+         }
+         completedImagePaths.clear()
+diff --git a/node_modules/react-native-compressor/android/src/main/java/com/reactnativecompressor/Video/VideoCompressor/compressor/Compressor.kt b/node_modules/react-native-compressor/android/src/main/java/com/reactnativecompressor/Video/VideoCompressor/compressor/Compressor.kt
+--- a/node_modules/react-native-compressor/android/src/main/java/com/reactnativecompressor/Video/VideoCompressor/compressor/Compressor.kt
++++ b/node_modules/react-native-compressor/android/src/main/java/com/reactnativecompressor/Video/VideoCompressor/compressor/Compressor.kt
+@@ -108,13 +108,9 @@
+     // MediaMetadataRetriever only reads moov/udta/©xyz — returning null
+     // (or empty) and dropping GPS. Fall back to a raw MP4 walker that
+     // scans the whole file for every known location encoding.
+-    val retrievedLocation =
+-      mediaMetadataRetriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_LOCATION)
+-    val locationData = if (!retrievedLocation.isNullOrEmpty()) {
+-      retrievedLocation
+-    } else {
+-      LocationExtractor.extract(context, srcUri)
+-    }
++    // HybridMessenger: координаты съёмки в сжатый файл не переносим.
++    val retrievedLocation: String? = null
++    val locationData: String? = null
+     // Never log the resolved ISO 6709 string — it is the user's exact GPS
+     // coordinates. Log only presence and which mechanism resolved it.
+     val locationSource = when {
+diff --git a/node_modules/react-native-compressor/android/src/main/java/com/reactnativecompressor/Video/VideoCompressor/utils/CompressorUtils.kt b/node_modules/react-native-compressor/android/src/main/java/com/reactnativecompressor/Video/VideoCompressor/utils/CompressorUtils.kt
+--- a/node_modules/react-native-compressor/android/src/main/java/com/reactnativecompressor/Video/VideoCompressor/utils/CompressorUtils.kt
++++ b/node_modules/react-native-compressor/android/src/main/java/com/reactnativecompressor/Video/VideoCompressor/utils/CompressorUtils.kt
+@@ -93,11 +93,12 @@
+       // so the caller drops them (applyThroughputTuning = false) and reconfigures
+       // with default rate control on a fallback pass — see Compressor.prepareEncoder.
+       if (applyThroughputTuning) {
++        // HybridMessenger: CBR, потому что VBR на MediaTek заметно превышает битрейт.
+         // VBR transcodes ~10-20% faster than CBR by skipping rate-control overhead
+         // on low-motion frames; quality stays equivalent for short-form video.
+         setInteger(
+           MediaFormat.KEY_BITRATE_MODE,
+-          MediaCodecInfo.EncoderCapabilities.BITRATE_MODE_VBR
++          MediaCodecInfo.EncoderCapabilities.BITRATE_MODE_CBR
+         )
+         // Hint the hardware codec to run as fast as it can (not throttled to
+         // realtime playback) and at the highest scheduling priority. These keys

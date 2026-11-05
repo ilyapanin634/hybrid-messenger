@@ -106,7 +106,6 @@ describe('pickMedia', () => {
       }),
     );
     expect(media).toEqual({
-      compressible: true,
       uri: 'file:///cache/img.jpg',
       name: 'img.jpg',
       mime: 'image/jpeg',

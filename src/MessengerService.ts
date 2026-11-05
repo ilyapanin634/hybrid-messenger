@@ -90,6 +90,12 @@ const MAX_INCOMING_TEXT = 4096;
 // передача шла бы слишком долго (да и медиа по mesh пока не реализованы).
 export const MAX_MESH_MEDIA_BYTES = 100 * 1024;
 
+export const VIDEO_TOO_LARGE =
+  'Видео слишком большое для передачи по сети. Попробуйте более короткий ролик';
+// Не отправляем исходник: в нём могут быть координаты съёмки.
+const MEDIA_NOT_PREPARED =
+  'Не удалось подготовить файл к отправке. Попробуйте другой файл.';
+
 export const MESH_MEDIA_TOO_LARGE =
   'Файл слишком большой для передачи по Bluetooth. Подключитесь к интернету или Wi-Fi Direct';
 
@@ -326,10 +332,25 @@ export const sendMediaMessage = async (
   const isSaved = chatId === SAVED_CHAT_ID;
   const online = isSaved ? true : await isOnline();
   // Сжимаем до проверок размера: лимиты относятся к тому, что уйдёт в сеть.
-  // Избранное никуда не отправляется и хранит оригинал, а без сети файл всё
-  // равно не уйдёт, поэтому телефон зря не нагружаем.
-  const media = isSaved || !online ? picked : await compressForSending(picked);
+  // И без сети тоже: такой файл позже отправит очередь повторов, а исходник
+  // унёс бы метаданные с GPS. Только Избранное никуда не уходит и хранит
+  // оригинал.
+  const media = isSaved
+    ? picked
+    : await compressForSending(picked, XMTPService.MAX_INLINE_ATTACHMENT_BYTES);
+  if (!media) {
+    throw new MediaSendError(MEDIA_NOT_PREPARED);
+  }
   try {
+    // Видео больше лимита XMTP отправить нечем: IPFS мы не используем.
+    if (
+      !isSaved &&
+      online &&
+      media.kind === 'video' &&
+      media.size > XMTPService.MAX_INLINE_ATTACHMENT_BYTES
+    ) {
+      throw new MediaSendError(VIDEO_TOO_LARGE);
+    }
     return await saveAndSendMedia(chatId, media, isSaved, online);
   } finally {
     if (media !== picked) {
