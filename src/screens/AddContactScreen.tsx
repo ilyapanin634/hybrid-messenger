@@ -40,6 +40,9 @@ export const normalizePeerAddress = (input: string): string | null => {
   return getAddress(trimmed);
 };
 
+// Зазор над строкой контакта, к которой прокручиваем.
+const REVEAL_MARGIN = 16;
+
 type Recipient = { address: string; ensName?: string };
 
 /** Ошибка ввода: её текст показывается пользователю как есть. */
@@ -126,6 +129,26 @@ export default function AddContactScreen({
     [],
   );
 
+  // KeyboardAvoidingView только сжимает ScrollView, но не прокручивает его:
+  // строка внизу осталась бы за новым краем экрана. Поэтому помним цель и
+  // прокручиваем дважды: сразу (клавиатура могла быть уже открыта) и когда
+  // ScrollView изменил размер (она только что открылась). Прокрутка следует за
+  // onLayout, поэтому задержки и таймеры не нужны, а поведение на Android и
+  // iOS одинаково. Если контент короче, scrollTo упирается в конец: это верно.
+  const scroll = useRef<React.ComponentRef<typeof ScrollView>>(null);
+  const revealY = useRef<number | null>(null);
+  const reveal = () => {
+    if (revealY.current !== null) {
+      scroll.current?.scrollTo({
+        y: Math.max(0, revealY.current - REVEAL_MARGIN),
+      });
+    }
+  };
+  const onEditingRow = (contentY: number | null) => {
+    revealY.current = contentY;
+    reveal();
+  };
+
   const canSubmit = address.trim().length > 0 && !saving;
 
   const unlock = () => {
@@ -191,8 +214,11 @@ export default function AddContactScreen({
             закроет её, а «Сохранить» не сработает. Контактов добавленных вручную
             немного, поэтому виртуальный список здесь не нужен. */}
         <ScrollView
+          ref={scroll}
           contentContainerStyle={styles.form}
           keyboardShouldPersistTaps="handled"
+          onLayout={reveal}
+          testID="add-contact-scroll"
         >
           <Text style={styles.label}>Имя (Никнейм)</Text>
           <TextInput
@@ -251,7 +277,7 @@ export default function AddContactScreen({
             </Text>
           </PressableScale>
 
-          <ContactList />
+          <ContactList onEditingRow={onEditingRow} />
         </ScrollView>
       </KeyboardAvoidingView>
     </SafeAreaView>

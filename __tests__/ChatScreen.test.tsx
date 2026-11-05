@@ -768,6 +768,23 @@ describe('media in bubbles', () => {
     expect(actionsSheet(mounted[mounted.length - 1]).props.visible).toBe(true);
   });
 
+  it('keeps the bubble and its caption when the file was removed', () => {
+    const bubble = renderWith({
+      mediaKind: 'video',
+      mediaName: 'clip.mp4',
+      text: 'наш отпуск',
+    });
+
+    expect(
+      bubble.findAllByProps({ testID: 'media-removed' }).length,
+    ).toBeGreaterThan(0);
+    const labels = bubble
+      .findAllByType(Text)
+      .map(node => [node.props.children].flat().join(''));
+    expect(labels).toContain('Файл удален');
+    expect(labels.join(' ')).toContain('наш отпуск');
+  });
+
   it('shows a caption under the media', () => {
     const bubble = renderWith({
       mediaUrl: 'file:///data/documents/media/1-a.jpg',

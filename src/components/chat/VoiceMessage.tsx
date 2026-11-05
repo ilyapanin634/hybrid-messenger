@@ -13,6 +13,8 @@ type VoiceMessageProps = {
   name: string;
   isMine: boolean;
   onLongPress?: () => void;
+  // Запись не запустилась: родитель проверит, не удалён ли файл.
+  onPlaybackError?: () => void;
 };
 
 // Play/pause из View, как и остальные иконки (шрифта иконок нет).
@@ -34,6 +36,7 @@ export default function VoiceMessage({
   name,
   isMine,
   onLongPress,
+  onPlaybackError,
 }: VoiceMessageProps) {
   const { colors } = useTheme();
   const active = usePlayer(state => state.uri === uri);
@@ -55,7 +58,10 @@ export default function VoiceMessage({
     <View style={styles.row} testID="voice-message">
       <PressableScale
         onPress={() => {
-          togglePlayback(uri).catch(() => console.warn('Could not play audio'));
+          togglePlayback(uri).catch(() => {
+            console.warn('Could not play audio');
+            onPlaybackError?.();
+          });
         }}
         onLongPress={onLongPress}
         delayLongPress={350}

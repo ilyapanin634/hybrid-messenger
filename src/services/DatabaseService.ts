@@ -55,6 +55,12 @@ import type {
 
 const DATABASE_NAME = 'hybridmessenger.db';
 
+// Занятое место: вложения по типам и файл базы.
+export type StorageUsage = {
+  media: Record<MediaKind, { count: number; bytes: number }>;
+  databaseBytes: number;
+};
+
 export type RelayKind = 'own' | 'carried';
 
 /** Строка relay_queue (см. init()). */
@@ -481,6 +487,72 @@ export const DatabaseService = {
    * вложений — файлы удаляет вызывающий (RetentionService): файловая система
    * не участвует в транзакции SQLite.
    */
+  /**
+   * Отвязывает от сообщений файлы старше `cutoff`: стирает `mediaUrl`, а тип,
+   * имя и размер оставляет, чтобы чат показал заглушку «Файл удален». Текст и
+   * само сообщение не трогает. Возвращает id сообщений и пути файлов, которые
+   * вызывающий должен удалить после этого.
+   *
+   * Сообщение остаётся в базе под своим id, поэтому догон XMTP считает его
+   * дубликатом и файл не вернётся. Не затрагиваются Saved Messages (хранится
+   * вечно) и неотправленные сообщения: очередь повторов читает файл с диска.
+   */
+  detachMediaOlderThan: async (
+    cutoff: number,
+  ): Promise<{ ids: string[]; mediaUrls: string[] }> => {
+    if (!Number.isFinite(cutoff) || cutoff <= 0) {
+      throw new Error('cutoff must be a positive timestamp');
+    }
+    const where = `mediaUrl IS NOT NULL AND timestamp < ? AND chatId != ? AND status NOT IN ('pending', 'failed', 'mesh')`;
+    const params = [cutoff, SAVED_CHAT_ID];
+    let ids: string[] = [];
+    let mediaUrls: string[] = [];
+    await getDatabase().transaction(async tx => {
+      const found = await tx.execute(
+        `SELECT id, mediaUrl FROM messages WHERE ${where};`,
+        params,
+      );
+      if (found.rows.length === 0) {
+        return;
+      }
+      ids = found.rows.map(row => String(row.id));
+      mediaUrls = found.rows.map(row => String(row.mediaUrl));
+      await tx.execute(
+        `UPDATE messages SET mediaUrl = NULL WHERE ${where};`,
+        params,
+      );
+    });
+    return { ids, mediaUrls };
+  },
+
+  /**
+   * Сколько места занимают вложения (по типам) и файл базы. Размеры берутся
+   * из `mediaSize`, а не обходом папки: на диск не ходим ради каждого файла.
+   * Размер базы — из PRAGMA: путь к файлу на платформах разный.
+   */
+  getStorageUsage: async (): Promise<StorageUsage> => {
+    const database = getDatabase();
+    const media: StorageUsage['media'] = {
+      image: { count: 0, bytes: 0 },
+      video: { count: 0, bytes: 0 },
+      audio: { count: 0, bytes: 0 },
+      file: { count: 0, bytes: 0 },
+    };
+    const kinds = await database.execute(
+      'SELECT mediaKind, COUNT(*) AS count, COALESCE(SUM(mediaSize), 0) AS bytes FROM messages WHERE mediaUrl IS NOT NULL GROUP BY mediaKind;',
+    );
+    for (const row of kinds.rows) {
+      const kind = String(row.mediaKind);
+      const entry = kind in media ? media[kind as MediaKind] : media.file;
+      entry.count += Number(row.count ?? 0);
+      entry.bytes += Number(row.bytes ?? 0);
+    }
+    const size = await database.execute(
+      'SELECT page_count * page_size AS size FROM pragma_page_count(), pragma_page_size();',
+    );
+    return { media, databaseBytes: Number(size.rows[0]?.size ?? 0) };
+  },
+
   deleteMessagesOlderThan: async (
     cutoff: number,
   ): Promise<{ deleted: number; mediaUrls: string[] }> => {
@@ -495,33 +567,35 @@ export const DatabaseService = {
     // записями очереди ретрансляции, либо (при сбое посередине) ничего.
     // Иначе список чатов мог бы показывать превью уже удалённого сообщения.
     //
+    // Saved Messages хранится вечно и в этих запросах не участвует.
+    //
     // Запрос «timestamp < ?» идёт полным проходом по messages: индекс
     // (chatId, timestamp) начинается с chatId и тут не помогает. Отдельный
     // индекс по timestamp замедлял бы каждую запись сообщения ради одного
     // прохода при старте, поэтому его нет.
     await database.transaction(async tx => {
       const chats = await tx.execute(
-        'SELECT DISTINCT chatId FROM messages WHERE timestamp < ?;',
-        [cutoff],
+        'SELECT DISTINCT chatId FROM messages WHERE timestamp < ? AND chatId != ?;',
+        [cutoff, SAVED_CHAT_ID],
       );
       if (chats.rows.length === 0) {
         return;
       }
       const media = await tx.execute(
-        'SELECT mediaUrl FROM messages WHERE timestamp < ? AND mediaUrl IS NOT NULL;',
-        [cutoff],
+        'SELECT mediaUrl FROM messages WHERE timestamp < ? AND chatId != ? AND mediaUrl IS NOT NULL;',
+        [cutoff, SAVED_CHAT_ID],
       );
       mediaUrls = media.rows.map(row => String(row.mediaUrl));
 
       // Свои сообщения, которые ещё ждут курьера по Bluetooth (`own-<id>`),
       // тоже уходят: иначе удалённый текст доставили бы позже.
       await tx.execute(
-        "DELETE FROM relay_queue WHERE id IN (SELECT 'own-' || id FROM messages WHERE timestamp < ?);",
-        [cutoff],
+        "DELETE FROM relay_queue WHERE id IN (SELECT 'own-' || id FROM messages WHERE timestamp < ? AND chatId != ?);",
+        [cutoff, SAVED_CHAT_ID],
       );
       const result = await tx.execute(
-        'DELETE FROM messages WHERE timestamp < ?;',
-        [cutoff],
+        'DELETE FROM messages WHERE timestamp < ? AND chatId != ?;',
+        [cutoff, SAVED_CHAT_ID],
       );
       deleted = Number(result.rowsAffected ?? 0);
 

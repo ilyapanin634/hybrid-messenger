@@ -11,7 +11,6 @@ import { SafeAreaView } from 'react-native-safe-area-context';
 import type { NativeStackScreenProps } from '@react-navigation/native-stack';
 import type { RootStackParamList } from '../navigation/types';
 import {
-  RETENTION_OPTIONS,
   loadRetentionDays,
   runRetentionCleanup,
   saveRetentionDays,
@@ -22,6 +21,9 @@ import { useChatStore } from '../store/useChatStore';
 import { useTheme, useThemedStyles } from '../theme/useTheme';
 import type { Palette } from '../theme/colors';
 import PressableScale from '../components/PressableScale';
+import DataStorageSection from '../components/settings/DataStorageSection';
+import RetentionSelector from '../components/settings/RetentionSelector';
+import { createSettingsStyles } from '../components/settings/settingsStyles';
 
 type SettingsScreenProps = NativeStackScreenProps<
   RootStackParamList,
@@ -31,11 +33,10 @@ type SettingsScreenProps = NativeStackScreenProps<
 export const EXPORT_WARNING =
   'Файл не зашифрован. Передавайте его только безопасным способом.';
 
-const retentionKey = (days: RetentionDays) => (days === null ? 'never' : days);
-
-/** «Приватность» (автоудаление) и экспорт истории в JSON. */
+/** «Приватность» (автоудаление), данные и хранилище, экспорт истории в JSON. */
 export default function SettingsScreen({ navigation }: SettingsScreenProps) {
   const styles = useThemedStyles(createStyles);
+  const shared = useThemedStyles(createSettingsStyles);
   const { colors } = useTheme();
   // undefined, пока сохранённое значение не прочитано.
   const [retention, setRetention] = useState<RetentionDays | undefined>();
@@ -97,7 +98,7 @@ export default function SettingsScreen({ navigation }: SettingsScreenProps) {
     // Удаление необратимо — спрашиваем, прежде чем стереть уже имеющееся.
     Alert.alert(
       'Автоудаление сообщений',
-      `Сообщения старше ${days} дней будут удалены с этого телефона сейчас и затем при каждом запуске. Вернуть их будет нельзя.`,
+      `Сообщения старше ${days} дней будут удалены с этого телефона сейчас и затем при каждом запуске. Вернуть их будет нельзя. Избранное не затрагивается.`,
       [
         { text: 'Отмена', style: 'cancel' },
         {
@@ -158,50 +159,27 @@ export default function SettingsScreen({ navigation }: SettingsScreenProps) {
       </View>
 
       <ScrollView contentContainerStyle={styles.content}>
-        <Text style={styles.section}>Приватность</Text>
-        <Text style={styles.label}>Автоудаление сообщений</Text>
-        <View
-          style={styles.track}
-          accessibilityRole="radiogroup"
-          testID="retention-selector"
-        >
-          {RETENTION_OPTIONS.map(option => {
-            const selected = option.days === retention;
-            return (
-              <PressableScale
-                key={retentionKey(option.days)}
-                style={[styles.segment, selected && styles.segmentSelected]}
-                onPress={() => chooseRetention(option.days)}
-                disabled={retention === undefined || cleaning}
-                accessibilityRole="radio"
-                accessibilityState={{ checked: selected }}
-                accessibilityLabel={option.label}
-                testID={`retention-${retentionKey(option.days)}`}
-              >
-                <Text
-                  style={[
-                    styles.segmentText,
-                    selected && styles.segmentTextSelected,
-                  ]}
-                  numberOfLines={1}
-                >
-                  {option.label}
-                </Text>
-              </PressableScale>
-            );
-          })}
-        </View>
-        <Text style={styles.hint} testID="retention-hint">
+        <Text style={shared.section}>Приватность</Text>
+        <Text style={shared.label}>Автоудаление сообщений</Text>
+        <RetentionSelector
+          value={retention}
+          disabled={cleaning}
+          onChange={chooseRetention}
+          testPrefix="retention"
+        />
+        <Text style={shared.hint} testID="retention-hint">
           {cleaning
             ? 'Удаляю старые сообщения…'
             : retention
-            ? `Сообщения старше ${retention} дней удаляются с этого телефона при каждом запуске. У собеседников они остаются.`
+            ? `Сообщения старше ${retention} дней удаляются с этого телефона при каждом запуске. У собеседников они остаются, Избранное не удаляется.`
             : 'Сообщения хранятся, пока вы не удалите их сами.'}
         </Text>
 
-        <Text style={styles.section}>Резервная копия</Text>
+        <DataStorageSection />
+
+        <Text style={shared.section}>Резервная копия</Text>
         <PressableScale
-          style={[styles.button, exporting && styles.buttonDisabled]}
+          style={[shared.button, exporting && shared.buttonDisabled]}
           onPress={confirmExport}
           disabled={exporting}
           accessibilityRole="button"
@@ -210,7 +188,7 @@ export default function SettingsScreen({ navigation }: SettingsScreenProps) {
           {exporting ? (
             <ActivityIndicator color={colors.onPrimary} />
           ) : (
-            <Text style={styles.buttonText}>Экспортировать данные (JSON)</Text>
+            <Text style={shared.buttonText}>Экспортировать данные (JSON)</Text>
           )}
         </PressableScale>
         <Text style={styles.warning} testID="export-warning">
@@ -242,47 +220,6 @@ const createStyles = (c: Palette) =>
     },
     title: { fontSize: 24, fontWeight: '700', color: c.text },
     content: { padding: 16 },
-    section: {
-      fontSize: 18,
-      fontWeight: '700',
-      color: c.text,
-      marginTop: 16,
-    },
-    label: {
-      fontSize: 13,
-      fontWeight: '600',
-      color: c.textSecondary,
-      marginTop: 12,
-      marginBottom: 6,
-    },
-    track: {
-      flexDirection: 'row',
-      padding: 4,
-      borderRadius: 14,
-      backgroundColor: c.primarySoft,
-    },
-    segment: {
-      flex: 1,
-      height: 40,
-      borderRadius: 10,
-      alignItems: 'center',
-      justifyContent: 'center',
-      paddingHorizontal: 4,
-    },
-    segmentSelected: { backgroundColor: c.primary },
-    segmentText: { fontSize: 14, fontWeight: '600', color: c.textSecondary },
-    segmentTextSelected: { color: c.onPrimary },
-    hint: { fontSize: 13, color: c.textSecondary, marginTop: 8 },
-    button: {
-      marginTop: 12,
-      height: 48,
-      borderRadius: 24,
-      backgroundColor: c.primary,
-      alignItems: 'center',
-      justifyContent: 'center',
-    },
-    buttonDisabled: { backgroundColor: c.primaryDisabled },
-    buttonText: { color: c.onPrimary, fontSize: 16, fontWeight: '600' },
     warning: {
       fontSize: 13,
       color: c.error,

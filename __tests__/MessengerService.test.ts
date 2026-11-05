@@ -1,5 +1,6 @@
 import { AppState } from 'react-native';
 import NetInfo from '@react-native-community/netinfo';
+import { resetTraffic, useTraffic } from '../src/services/TrafficService';
 import { useChatStore } from '../src/store/useChatStore';
 import { DatabaseService } from '../src/services/DatabaseService';
 import * as XMTPService from '../src/services/XMTPService';
@@ -589,6 +590,15 @@ describe('receiveXMTPMessage', () => {
     ...extra,
   });
 
+  it('adds a saved message to the session traffic, a duplicate only once', async () => {
+    resetTraffic();
+
+    await receiveXMTPMessage(incoming());
+    await receiveXMTPMessage(incoming());
+
+    expect(useTraffic.getState().receivedBytes).toBe('hello over xmtp'.length);
+  });
+
   it('stores a message in the existing chat for that address', async () => {
     await receiveXMTPMessage(incoming());
 
@@ -863,6 +873,36 @@ describe('sending unsent messages when the internet returns', () => {
     ]);
     expect(['a', 'b', 'c'].map(statusOf)).toEqual(['sent', 'sent', 'sent']);
     expect(statusSpy).toHaveBeenCalledWith('a', 'sent');
+  });
+
+  it('never resends a message whose file was removed', async () => {
+    setMessages([
+      { ...m('a', 'failed', 10), mediaKind: 'image', mediaName: 'a.jpg' },
+    ]);
+
+    await flushPendingMessages();
+
+    expect(xmtpSend).not.toHaveBeenCalled();
+    expect(statusOf('a')).toBe('failed');
+  });
+
+  it('adds what went out to the session traffic', async () => {
+    resetTraffic();
+    setMessages([m('a', 'failed', 10)]);
+
+    await flushPendingMessages();
+
+    expect(useTraffic.getState().sentBytes).toBe('text a'.length);
+  });
+
+  it('counts nothing for a send that failed', async () => {
+    resetTraffic();
+    setMessages([m('a', 'failed', 10)]);
+    xmtpSend.mockRejectedValue(new Error('still down'));
+
+    await flushPendingMessages();
+
+    expect(useTraffic.getState().sentBytes).toBe(0);
   });
 
   it('leaves a message failed when it fails again', async () => {

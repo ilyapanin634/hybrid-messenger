@@ -1,5 +1,5 @@
 import React from 'react';
-import { Alert } from 'react-native';
+import { Alert, ScrollView } from 'react-native';
 import ReactTestRenderer, { act } from 'react-test-renderer';
 import { JsonRpcProvider } from 'ethers';
 import AddContactScreen, {
@@ -217,6 +217,64 @@ describe('AddContactScreen', () => {
     expect(
       empty.tree.root.findAllByProps({ testID: `contact-${LOWER}` }).length,
     ).toBeGreaterThan(0);
+  });
+
+  describe('keeping the edited contact above the keyboard', () => {
+    const layout = (y: number) => ({ nativeEvent: { layout: { y } } });
+
+    const prepare = async () => {
+      const screen = renderScreen();
+      act(() => useChatStore.setState({ contacts: { [LOWER]: 'Маша' } }));
+      const { byId } = screen;
+      // Список на 300 от начала контента, строка на 120 внутри списка.
+      act(() => {
+        byId('contact-list').props.onLayout(layout(300));
+        byId(`contact-${LOWER}`).props.onLayout(layout(120));
+      });
+      const scrollTo = jest.spyOn(ScrollView.prototype, 'scrollTo');
+      const press = (id: string) =>
+        act(async () => {
+          await byId(id).props.onPress();
+        });
+      return { ...screen, scrollTo, press };
+    };
+
+    it('scrolls to the row at once, for an already open keyboard', async () => {
+      const { scrollTo, press } = await prepare();
+
+      await press(`contact-edit-${LOWER}`);
+
+      expect(scrollTo).toHaveBeenCalledWith({ y: 404 });
+    });
+
+    it('scrolls again once the keyboard has shrunk the view', async () => {
+      const { byId, scrollTo, press } = await prepare();
+      await press(`contact-edit-${LOWER}`);
+      scrollTo.mockClear();
+
+      act(() => byId('add-contact-scroll').props.onLayout());
+
+      expect(scrollTo).toHaveBeenCalledWith({ y: 404 });
+    });
+
+    it('leaves the scroll alone after the edit ends', async () => {
+      const { byId, scrollTo, press } = await prepare();
+      await press(`contact-edit-${LOWER}`);
+      await press(`contact-cancel-${LOWER}`);
+      scrollTo.mockClear();
+
+      act(() => byId('add-contact-scroll').props.onLayout());
+
+      expect(scrollTo).not.toHaveBeenCalled();
+    });
+
+    it('does not scroll when the form itself resizes', async () => {
+      const { byId, scrollTo } = await prepare();
+
+      act(() => byId('add-contact-scroll').props.onLayout());
+
+      expect(scrollTo).not.toHaveBeenCalled();
+    });
   });
 
   it('disables Add until an address is entered', () => {

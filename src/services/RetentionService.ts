@@ -13,9 +13,15 @@ import { deleteMedia } from './MediaService';
 // экране) и сразу после того, как пользователь выбрал срок в настройках.
 // Таймера, который чистил бы в фоне, нет: приложение в фоне не работает.
 //
-// Что удаляем. Все сообщения старше срока во всех чатах, включая Saved
-// Messages, их вложения на диске и свои сообщения, ждущие доставки по
-// Bluetooth. Сами чаты остаются, у них лишь обновляется превью.
+// Что удаляем. Все сообщения старше срока, их вложения на диске и свои
+// сообщения, ждущие доставки по Bluetooth. Сами чаты остаются, у них лишь
+// обновляется превью. Saved Messages не трогаем никогда: это заметки
+// пользователя, они хранятся вечно.
+//
+// Медиа — отдельная настройка: файлы занимают место, а текст почти нет,
+// поэтому человек может хранить переписку вечно, а видео — неделю. Удаляется
+// только файл: сообщение с текстом остаётся, а чат показывает «Файл удален».
+// Неотправленные сообщения тоже пропускаем, им файл ещё нужен для повтора.
 //
 // Почему этого мало и что ещё сделано. XMTP при догоне (после перерыва в
 // сети) заново присылает пропущенное, а синхронизация истории — всю историю.
@@ -27,6 +33,7 @@ import { deleteMedia } from './MediaService';
 // сообщения остаются — так же, как при ручном удалении сообщения.
 
 const RETENTION_KEY = 'privacy:retentionDays';
+const MEDIA_RETENTION_KEY = 'privacy:mediaRetentionDays';
 
 export type RetentionDays = 7 | 30 | null;
 
@@ -47,17 +54,37 @@ const isRetentionDays = (value: unknown): value is RetentionDays =>
 // Текущая настройка в памяти: retentionCutoff() вызывается на каждое
 // входящее сообщение, и читать AsyncStorage каждый раз незачем.
 let current: RetentionDays = null;
+let currentMedia: RetentionDays = null;
 
-/** Сохранённый срок; null («Никогда»), если ничего нет или чтение не удалось. */
-export const loadRetentionDays = async (): Promise<RetentionDays> => {
+// null («Никогда»), если ничего нет или чтение не удалось.
+const readDays = async (key: string): Promise<RetentionDays> => {
   try {
-    const raw = await AsyncStorage.getItem(RETENTION_KEY);
+    const raw = await AsyncStorage.getItem(key);
     const parsed = raw === null ? null : Number(raw);
-    current = isRetentionDays(parsed) ? parsed : null;
+    return isRetentionDays(parsed) ? parsed : null;
   } catch {
-    current = null;
+    return null;
   }
+};
+
+const writeDays = async (key: string, days: RetentionDays): Promise<void> => {
+  if (days === null) {
+    await AsyncStorage.removeItem(key);
+  } else {
+    await AsyncStorage.setItem(key, String(days));
+  }
+};
+
+/** Сохранённый срок для сообщений. */
+export const loadRetentionDays = async (): Promise<RetentionDays> => {
+  current = await readDays(RETENTION_KEY);
   return current;
+};
+
+/** Сохранённый срок для файлов вложений. */
+export const loadMediaRetentionDays = async (): Promise<RetentionDays> => {
+  currentMedia = await readDays(MEDIA_RETENTION_KEY);
+  return currentMedia;
 };
 
 /**
@@ -70,11 +97,18 @@ export const saveRetentionDays = async (days: RetentionDays): Promise<void> => {
     throw new Error('Unknown retention period');
   }
   current = days;
-  if (days === null) {
-    await AsyncStorage.removeItem(RETENTION_KEY);
-  } else {
-    await AsyncStorage.setItem(RETENTION_KEY, String(days));
+  await writeDays(RETENTION_KEY, days);
+};
+
+/** Сохраняет срок для файлов; ведёт себя как saveRetentionDays. */
+export const saveMediaRetentionDays = async (
+  days: RetentionDays,
+): Promise<void> => {
+  if (!isRetentionDays(days)) {
+    throw new Error('Unknown retention period');
   }
+  currentMedia = days;
+  await writeDays(MEDIA_RETENTION_KEY, days);
 };
 
 export const getRetentionDays = (): RetentionDays => current;
@@ -85,6 +119,10 @@ export const getRetentionDays = (): RetentionDays => current;
  */
 export const retentionCutoff = (now: number = Date.now()): number =>
   current === null ? 0 : now - current * DAY_MS;
+
+/** Граница для файлов вложений; 0, если срок не задан. */
+export const mediaRetentionCutoff = (now: number = Date.now()): number =>
+  currentMedia === null ? 0 : now - currentMedia * DAY_MS;
 
 /**
  * Читает настройку и удаляет из SQLite сообщения старше срока, затем их
@@ -109,3 +147,33 @@ export const runRetentionCleanup = async (
   }
   return deleted;
 };
+
+// Сначала база, потом файлы: упавшая на середине очистка оставит лишний файл
+// (безвредно), а не сообщение со ссылкой на пустоту. Файлы — по возможности,
+// по той же причине.
+const removeMediaOlderThan = async (cutoff: number): Promise<string[]> => {
+  const { ids, mediaUrls } = await DatabaseService.detachMediaOlderThan(cutoff);
+  for (const uri of mediaUrls) {
+    await deleteMedia(uri).catch(() => {});
+  }
+  return ids;
+};
+
+/**
+ * Удаляет файлы старше срока, тексты остаются. Возвращает id затронутых
+ * сообщений, чтобы экран мог обновить их в памяти. Ошибки базы пробрасывает.
+ */
+export const runMediaRetentionCleanup = async (
+  now: number = Date.now(),
+): Promise<string[]> => {
+  await loadMediaRetentionDays();
+  const cutoff = mediaRetentionCutoff(now);
+  return cutoff > 0 ? removeMediaOlderThan(cutoff) : [];
+};
+
+/**
+ * Кнопка «Очистить кэш медиа»: то же самое, но без срока. Границы те же:
+ * Saved Messages и неотправленные сообщения остаются.
+ */
+export const clearMediaCache = (): Promise<string[]> =>
+  removeMediaOlderThan(Number.MAX_SAFE_INTEGER);

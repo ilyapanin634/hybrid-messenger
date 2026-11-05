@@ -104,7 +104,9 @@ function MessageBubble({
   };
 
   // Сообщение с геопозицией — это просто текст-маркер; рисуем вместо него карточку.
-  const location = message.mediaUrl ? null : parseLocation(message.text);
+  // mediaKind, а не mediaUrl: у удалённого файла ссылки нет, но вложение было.
+  const hasMedia = Boolean(message.mediaUrl || message.mediaKind);
+  const location = hasMedia ? null : parseLocation(message.text);
   // В группе у каждого пузыря собеседника свой автор.
   const authorAddress = isGroup ? message.senderId : peerAddress;
   // Селектор отдаёт строку: новый контакт перерисует только пузыри этого автора.
@@ -168,7 +170,7 @@ function MessageBubble({
             message.status === 'failed' ? styles.bubbleFailed : null,
           ]}
         >
-          {message.mediaUrl ? (
+          {hasMedia ? (
             <MediaContent
               // Его собственное состояние (открытый просмотр картинки) относится к одному
               // сообщению; переиспользованный пузырь должен начинать с чистого листа.

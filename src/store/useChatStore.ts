@@ -25,7 +25,10 @@ import { sortChats, timeAfterMessage } from './chatOrder';
 import { previewText } from './messagePreview';
 import { shortAddress } from './shortAddress';
 import { withReaction, type Reactions } from './reactions';
-import { runRetentionCleanup } from '../services/RetentionService';
+import {
+  runMediaRetentionCleanup,
+  runRetentionCleanup,
+} from '../services/RetentionService';
 
 // pending — сохранено локально, транспорту ещё не передано.
 // sent — доставлено в сеть XMTP.
@@ -101,6 +104,9 @@ interface ChatState {
   setHiddenRead: (enabled: boolean) => void;
   markChatRead: (chatId: string) => Promise<void>;
   deleteMessage: (chatId: string, messageId: string) => Promise<void>;
+  // Файлы этих сообщений удалены с диска: убирает ссылку только в памяти
+  // (в SQLite её уже стёр detachMediaOlderThan), пузырь покажет заглушку.
+  forgetMediaFiles: (messageIds: string[]) => void;
   setChatArchived: (chatId: string, archived: boolean) => Promise<void>;
   setChatPinned: (chatId: string, pinned: boolean) => Promise<void>;
   // Сохраняет ник адреса и переименовывает личный чат с этим адресом.
@@ -181,6 +187,23 @@ export const useChatStore = create<ChatState>()((set, get) => ({
   hasMoreMessages: {},
   loadingOlder: {},
   hiddenRead: false,
+  forgetMediaFiles: messageIds => {
+    const gone = new Set(messageIds);
+    set(state => {
+      const messages = { ...state.messages };
+      for (const [chatId, list] of Object.entries(state.messages)) {
+        // Чужие чаты сохраняют ссылку на массив — их строки не перерисуются.
+        if (list.some(message => gone.has(message.id))) {
+          messages[chatId] = list.map(message =>
+            gone.has(message.id)
+              ? { ...message, mediaUrl: undefined }
+              : message,
+          );
+        }
+      }
+      return { messages };
+    });
+  },
   setCurrentChat: chatId => {
     set({ currentChatId: chatId });
     if (chatId && !get().hiddenRead) {
@@ -540,6 +563,12 @@ export const useChatStore = create<ChatState>()((set, get) => ({
       await runRetentionCleanup();
     } catch (error) {
       console.warn('Retention cleanup failed:', reasonOf(error));
+    }
+    // Отдельно: сбой очистки сообщений не должен оставлять файлы на диске.
+    try {
+      await runMediaRetentionCleanup();
+    } catch (error) {
+      console.warn('Media retention cleanup failed:', reasonOf(error));
     }
 
     const chats = sortChats(await DatabaseService.getAllChats());

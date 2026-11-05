@@ -58,6 +58,10 @@ export const sizeOf = async (uri: string): Promise<number> => {
   return info.exists ? info.size : 0;
 };
 
+/** Есть ли файл на диске. Нужно, чтобы отличить удалённый файл от битого. */
+export const fileExists = async (uri: string): Promise<boolean> =>
+  (await FileSystem.getInfoAsync(uri)).exists;
+
 const pickFromGallery = async (
   mediaType: 'photo' | 'video',
 ): Promise<PickedMedia | null> => {

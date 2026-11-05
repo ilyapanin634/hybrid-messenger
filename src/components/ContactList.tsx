@@ -1,5 +1,12 @@
 import React, { useMemo, useRef, useState } from 'react';
-import { Alert, StyleSheet, Text, TextInput, View } from 'react-native';
+import {
+  Alert,
+  StyleSheet,
+  Text,
+  TextInput,
+  View,
+  type LayoutChangeEvent,
+} from 'react-native';
 import PressableScale from './PressableScale';
 import { useChatStore } from '../store/useChatStore';
 import { shortAddress } from '../store/shortAddress';
@@ -28,7 +35,8 @@ type ContactRowProps = {
   address: string;
   nickname: string;
   editing: boolean;
-  onEdit: () => void;
+  // `rowY` — положение строки внутри списка.
+  onEdit: (rowY: number) => void;
   onEditEnd: () => void;
   onError: (message: string | null) => void;
 };
@@ -46,6 +54,10 @@ function ContactRow({
   const [draft, setDraft] = useState(nickname);
   // Запись идёт асинхронно: второй тап в том же кадре не должен начать вторую.
   const busy = useRef(false);
+  const rowY = useRef(0);
+  const trackRow = (event: LayoutChangeEvent) => {
+    rowY.current = event.nativeEvent.layout.y;
+  };
 
   const run = async (work: () => Promise<void>) => {
     if (busy.current) {
@@ -75,7 +87,11 @@ function ContactRow({
 
   if (editing) {
     return (
-      <View style={styles.row} testID={`contact-${address}`}>
+      <View
+        style={styles.row}
+        onLayout={trackRow}
+        testID={`contact-${address}`}
+      >
         <TextInput
           style={styles.input}
           value={draft}
@@ -111,7 +127,7 @@ function ContactRow({
   }
 
   return (
-    <View style={styles.row} testID={`contact-${address}`}>
+    <View style={styles.row} onLayout={trackRow} testID={`contact-${address}`}>
       <View style={styles.info}>
         <Text style={styles.nickname} numberOfLines={1}>
           {nickname}
@@ -122,7 +138,7 @@ function ContactRow({
         style={styles.action}
         onPress={() => {
           setDraft(nickname);
-          onEdit();
+          onEdit(rowY.current);
         }}
         accessibilityRole="button"
         testID={`contact-edit-${address}`}
@@ -141,16 +157,24 @@ function ContactRow({
   );
 }
 
+type ContactListProps = {
+  // Положение редактируемой строки в прокручиваемом контенте экрана (null —
+  // правка закончилась). Экран прокручивает к ней, чтобы поле не оказалось
+  // под клавиатурой: прокрутка принадлежит ему, а не списку.
+  onEditingRow?: (contentY: number | null) => void;
+};
+
 /**
  * Адресная книга: просмотр, смена ника и удаление. Ник правится прямо в строке:
  * Alert.prompt есть только на iOS, поэтому системное окно ввода здесь не подходит.
  */
-export default function ContactList() {
+export default function ContactList({ onEditingRow }: ContactListProps) {
   const styles = useThemedStyles(createStyles);
   const contacts = useChatStore(state => state.contacts);
   // Одновременно правится одна строка, поэтому её адрес хранит список.
   const [editing, setEditing] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
+  const listY = useRef(0);
   const entries = useMemo(
     () => Object.entries(contacts).sort(([, a], [, b]) => a.localeCompare(b)),
     [contacts],
@@ -160,7 +184,13 @@ export default function ContactList() {
     return null;
   }
   return (
-    <View style={styles.list} testID="contact-list">
+    <View
+      style={styles.list}
+      onLayout={event => {
+        listY.current = event.nativeEvent.layout.y;
+      }}
+      testID="contact-list"
+    >
       <Text style={styles.title}>Контакты</Text>
       {error ? (
         <Text style={styles.error} testID="contact-error">
@@ -174,10 +204,14 @@ export default function ContactList() {
           address={address}
           nickname={nickname}
           editing={editing === address}
-          onEdit={() => setEditing(address)}
+          onEdit={rowY => {
+            setEditing(address);
+            onEditingRow?.(listY.current + rowY);
+          }}
           onEditEnd={() => {
             setEditing(null);
             setError(null);
+            onEditingRow?.(null);
           }}
           onError={setError}
         />

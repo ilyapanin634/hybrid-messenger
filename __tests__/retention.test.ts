@@ -13,6 +13,7 @@ import {
   loadRetentionDays,
   retentionCutoff,
   runRetentionCleanup,
+  saveMediaRetentionDays,
   saveRetentionDays,
 } from '../src/services/RetentionService';
 import { useChatStore } from '../src/store/useChatStore';
@@ -194,8 +195,8 @@ describe('DatabaseService.deleteMessagesOlderThan', () => {
       params,
     ]);
     expect(calls).toContainEqual([
-      'DELETE FROM messages WHERE timestamp < ?;',
-      [cutoff],
+      'DELETE FROM messages WHERE timestamp < ? AND chatId != ?;',
+      [cutoff, 'saved-messages'],
     ]);
     expect(
       calls.some(
@@ -270,6 +271,31 @@ describe('at app start', () => {
     await useChatStore.getState().hydrate();
 
     expect(order).toEqual(['cleanup', 'load']);
+  });
+
+  it('hydrate removes expired files before loading, even if the text cleanup failed', async () => {
+    await saveRetentionDays(7);
+    await saveMediaRetentionDays(30);
+    const order: string[] = [];
+    jest.spyOn(DatabaseService, 'init').mockResolvedValue();
+    jest
+      .spyOn(DatabaseService, 'deleteMessagesOlderThan')
+      .mockRejectedValue(new Error('disk'));
+    jest
+      .spyOn(DatabaseService, 'detachMediaOlderThan')
+      .mockImplementation(async () => {
+        order.push('media');
+        return { ids: [], mediaUrls: [] };
+      });
+    jest.spyOn(DatabaseService, 'getAllChats').mockImplementation(async () => {
+      order.push('load');
+      return [];
+    });
+
+    await useChatStore.getState().hydrate();
+
+    expect(order).toEqual(['media', 'load']);
+    await saveMediaRetentionDays(null);
   });
 
   it('a failed cleanup does not stop the app from loading', async () => {

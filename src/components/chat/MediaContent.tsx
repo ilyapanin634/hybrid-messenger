@@ -8,8 +8,9 @@ import {
   Text,
   View,
 } from 'react-native';
-import { formatFileSize } from '../../services/MediaService';
+import { fileExists, formatFileSize } from '../../services/MediaService';
 import type { Message } from '../../store/useChatStore';
+import VideoMessage from './VideoMessage';
 import VoiceMessage from './VoiceMessage';
 import { useTheme } from '../../theme/useTheme';
 
@@ -32,6 +33,17 @@ function FileIcon({ label, color }: { label: string; color: string }) {
   );
 }
 
+// Файл удалён автоудалением или очисткой кэша. Сообщение и подпись остаются,
+// поэтому чат не ломается: на месте вложения только эта плашка.
+function RemovedFile({ color }: { color: string }) {
+  return (
+    <View style={styles.fileCard} testID="media-removed">
+      <FileIcon label="✕" color={color} />
+      <Text style={[styles.fileName, { color }]}>Файл удален</Text>
+    </View>
+  );
+}
+
 const extensionOf = (name: string) => {
   const dot = name.lastIndexOf('.');
   return dot > 0 ? name.slice(dot + 1, dot + 5).toUpperCase() : 'FILE';
@@ -44,9 +56,23 @@ export default function MediaContent({
 }: MediaContentProps) {
   const { colors } = useTheme();
   const [viewerOpen, setViewerOpen] = useState(false);
+  const [fileGone, setFileGone] = useState(false);
   const { mediaUrl, mediaKind, mediaName = 'file', mediaSize } = message;
-  if (!mediaUrl) {
-    return null;
+  const color = isMine ? colors.bubbleMineText : colors.bubbleTheirsText;
+
+  // Обычно заглушку определяет пустой mediaUrl. Но файл могли стереть и мимо
+  // приложения, поэтому при ошибке показа проверяем диск: сам по себе сбой
+  // (например, неподдерживаемый формат) не значит, что файла нет.
+  const checkFile = () => {
+    if (mediaUrl) {
+      fileExists(mediaUrl)
+        .then(exists => setFileGone(!exists))
+        .catch(() => {});
+    }
+  };
+
+  if (!mediaUrl || fileGone) {
+    return <RemovedFile color={color} />;
   }
 
   if (mediaKind === 'image') {
@@ -67,6 +93,7 @@ export default function MediaContent({
               { backgroundColor: colors.mediaPlaceholder },
             ]}
             resizeMode="cover"
+            onError={checkFile}
             testID="media-image"
           />
         </Pressable>
@@ -110,17 +137,27 @@ export default function MediaContent({
         name={mediaName}
         isMine={isMine}
         onLongPress={onLongPress}
+        onPlaybackError={checkFile}
       />
     );
   }
 
-  const color = isMine ? colors.bubbleMineText : colors.bubbleTheirsText;
+  if (mediaKind === 'video') {
+    return (
+      <VideoMessage
+        uri={mediaUrl}
+        name={mediaName}
+        size={mediaSize}
+        isMine={isMine}
+        onLongPress={onLongPress}
+        onPlaybackError={checkFile}
+      />
+    );
+  }
+
   return (
     <View style={styles.fileCard} testID="media-file">
-      <FileIcon
-        label={mediaKind === 'video' ? '▶' : extensionOf(mediaName)}
-        color={color}
-      />
+      <FileIcon label={extensionOf(mediaName)} color={color} />
       <View style={styles.fileInfo}>
         <Text style={[styles.fileName, { color }]} numberOfLines={1}>
           {mediaName}

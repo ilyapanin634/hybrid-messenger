@@ -32,6 +32,11 @@ import {
 } from './services/HistorySyncState';
 import { SAVED_CHAT_ID } from './store/savedMessages';
 import { retentionCutoff } from './services/RetentionService';
+import {
+  recordReceived,
+  recordSent,
+  utf8Bytes,
+} from './services/TrafficService';
 import { removeExportFile } from './services/ExportService';
 import { shortAddress } from './store/shortAddress';
 
@@ -207,6 +212,7 @@ const sendViaXMTP = async (
       }
     };
     await (timeoutMs ? withTimeout(send(), timeoutMs) : send());
+    recordSent(utf8Bytes(message.text));
     return 'sent';
   } catch (error) {
     // В лог только причина: ни текста сообщения, ни ключей.
@@ -295,6 +301,7 @@ const sendMediaViaXMTP = async (
     } else {
       await XMTPService.sendMediaMessage(client, target.address, media);
     }
+    recordSent(media.size);
     return 'sent';
   } catch (error) {
     // В лог только причина: ни имён файлов, ни содержимого.
@@ -649,6 +656,7 @@ export const receiveXMTPMessage = async (
     }
     throw error;
   }
+  recordReceived(message.mediaSize ?? utf8Bytes(message.text));
   if (!options.history) {
     // Без await: долгий запрос разрешения не должен держать очередь приёма.
     notifyNewMessage(chat.id, chat.name).catch(() => {});
@@ -802,6 +810,8 @@ export const syncHistoryIfNeeded = (): Promise<void> => {
 const canRetry = (message: Message) =>
   message.senderId === OWN_SENDER_ID &&
   (message.status === 'failed' || message.status === 'mesh') &&
+  // Файл уже удалён: без него ушла бы только подпись.
+  (message.mediaUrl || !message.mediaKind) &&
   (message.mediaUrl
     ? (message.mediaSize ?? 0) <= IPFSService.MAX_IPFS_FILE_BYTES
     : message.text.trim().length > 0);
