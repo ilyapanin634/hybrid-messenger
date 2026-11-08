@@ -2,9 +2,14 @@
     xmlns:tools="http://schemas.android.com/tools">
 
     <uses-permission android:name="android.permission.INTERNET" />
-    <!-- Local "new message" notifications (notifee), asked for at runtime on
-         Android 13+. No push service: they are shown by the app itself. -->
+    <!-- "New message" notifications (notifee), asked for at runtime on
+         Android 13+. Shown by the app itself, also in response to a contentless
+         FCM push (PushService). -->
     <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
+
+    <!-- Bluetooth mesh while the app is minimised (MeshBackgroundService). -->
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE_CONNECTED_DEVICE" />
 
     <!-- Voice messages: recorded to app storage only while the user holds a
          recording open. -->
@@ -83,5 +88,9 @@
             <category android:name="android.intent.category.LAUNCHER" />
         </intent-filter>
       </activity>
+      <service
+        android:name="com.asterinet.react.bgactions.RNBackgroundActionsTask"
+        android:foregroundServiceType="connectedDevice"
+        android:exported="false" />
     </application>
 </manifest>

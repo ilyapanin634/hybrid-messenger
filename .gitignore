@@ -88,6 +88,8 @@ AGENTS.md
 skills-lock.json
 
 # Переменные окружения и секреты
+google-services.json
+GoogleService-Info.plist
 .env
 .env.*
 !.env.example

@@ -1,4 +1,4 @@
-import { AppState } from 'react-native';
+import { AppState, Platform } from 'react-native';
 import NetInfo from '@react-native-community/netinfo';
 import { resetTraffic, useTraffic } from '../src/services/TrafficService';
 import * as FileSystem from 'expo-file-system/legacy';
@@ -1417,6 +1417,27 @@ describe('races and edge cases', () => {
       await tick();
       expect(meshStart).toHaveBeenCalledTimes(1);
       expect(listen).toHaveBeenCalledTimes(2);
+    });
+
+    it('keeps Bluetooth on in the background on Android, but not the XMTP stream', async () => {
+      const platform = Platform as { OS: string };
+      const originalOS = platform.OS;
+      platform.OS = 'android';
+      try {
+        const stop = jest.fn();
+        listen.mockReset().mockResolvedValue(stop);
+        startServices();
+        await emit(true);
+        (MeshService.stop as jest.Mock).mockClear();
+
+        appStateHandler('background');
+        await tick();
+
+        expect(MeshService.stop).not.toHaveBeenCalled();
+        expect(stop).toHaveBeenCalledTimes(1);
+      } finally {
+        platform.OS = originalOS;
+      }
     });
 
     it('does not start receiving while in the background, even when the internet appears', async () => {

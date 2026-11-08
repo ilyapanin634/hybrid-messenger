@@ -35,6 +35,12 @@ module.exports = {
       '<rootDir>/__mocks__/async-storage.ts',
     '^expo-clipboard$': '<rootDir>/__mocks__/expo-clipboard.ts',
     '^@notifee/react-native$': '<rootDir>/__mocks__/notifee.ts',
+    '^@react-native-firebase/app$':
+      '<rootDir>/__mocks__/react-native-firebase-app.ts',
+    '^@react-native-firebase/messaging$':
+      '<rootDir>/__mocks__/react-native-firebase-messaging.ts',
+    '^react-native-background-actions$':
+      '<rootDir>/__mocks__/react-native-background-actions.ts',
     '^react-native-reanimated$':
       '<rootDir>/node_modules/react-native-reanimated/mock.js',
     '^react-native-haptic-feedback$':

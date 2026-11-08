@@ -1,4 +1,4 @@
-import { PermissionsAndroid, Platform } from 'react-native';
+import { AppState, PermissionsAndroid, Platform } from 'react-native';
 import { BleManager, State } from 'react-native-ble-plx';
 import Peripheral, {
   AdvertiseMode,
@@ -31,6 +31,10 @@ import {
 } from './MeshRelayCrypto';
 import { DatabaseService, type RelayEntry } from './DatabaseService';
 import { subscribeToWrites } from './ble/peripheralEvents';
+import {
+  startBackgroundMesh,
+  stopBackgroundMesh,
+} from './MeshBackgroundService';
 
 // ─── Bluetooth-mesh: офлайн-транспорт. Как устроено и почему так ──────────
 //
@@ -63,10 +67,10 @@ import { subscribeToWrites } from './ble/peripheralEvents';
 // Почему не рекламируем имя устройства (includeDeviceName: false): имя
 // телефона («iPhone Иван») позволило бы любому рядом узнать владельца.
 //
-// Почему только в foreground: фоновый BLE на iOS требует отдельных режимов
-// и сильно режется системой, на Android — foreground service. Пока проще и
-// честнее работать, пока приложение открыто (MessengerService выключает
-// mesh при уходе в фон).
+// Фоновый режим: на Android при сворачивании запускается foreground service
+// (MeshBackgroundService), и реклама со сканированием продолжают работать.
+// Режимы iOS объявлены в Info.plist, но система сильно режет фоновый BLE, и
+// там MessengerService по-прежнему выключает mesh при уходе в фон.
 //
 // Ретрансляция (store-and-forward): если адресата нет рядом, сообщение
 // ложится в relay_queue и передаётся при следующей встрече — самому
@@ -252,6 +256,35 @@ const watchBluetoothState = () => {
   }, false);
 };
 
+let appStateSubscription: { remove: () => void } | null = null;
+let inBackground = false;
+
+const keepRunningInBackground = async (): Promise<void> => {
+  // Без сервиса Android всё равно заморозит процесс, так что радио выключаем.
+  // Возврат на передний план поднимет mesh заново (MessengerService.startMesh).
+  // Идущий старт не трогаем: диалог разрешений Android тоже сообщает как
+  // `background`, и отмена оборвала бы запуск, ради которого он открыт.
+  if (!(await startBackgroundMesh()) && inBackground && !starting) {
+    await teardown();
+  }
+};
+
+/** Android: сервис работает, только пока приложение свёрнуто. */
+const watchAppState = () => {
+  if (Platform.OS !== 'android' || appStateSubscription) {
+    return;
+  }
+  appStateSubscription = AppState.addEventListener('change', next => {
+    if (next === 'background') {
+      inBackground = true;
+      keepRunningInBackground().catch(() => {});
+    } else if (next === 'active') {
+      inBackground = false;
+      stopBackgroundMesh().catch(() => {});
+    }
+  });
+};
+
 /**
  * Делает телефон видимым для людей рядом и начинает принимать зашифрованные
  * сообщения. Можно звать повторно: вызовы во время старта делят его.
@@ -261,6 +294,7 @@ export const start = (
 ): Promise<void> => {
   wantedHandler = onMessage;
   watchBluetoothState();
+  watchAppState();
   if (peripheral) {
     return Promise.resolve();
   }
@@ -382,6 +416,12 @@ export const stop = async (): Promise<void> => {
   wantedHandler = null;
   stateSubscription?.remove();
   stateSubscription = null;
+  if (appStateSubscription) {
+    appStateSubscription.remove();
+    appStateSubscription = null;
+    inBackground = false;
+    await stopBackgroundMesh();
+  }
   await teardown();
 };
 

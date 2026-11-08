@@ -1,4 +1,4 @@
-import { AppState } from 'react-native';
+import { AppState, Platform } from 'react-native';
 import {
   useChatStore,
   type Chat,
@@ -12,6 +12,7 @@ import { receiveReaction } from './MessengerReactions';
 import * as XMTPService from './services/XMTPService';
 import { DatabaseService } from './services/DatabaseService';
 import * as MeshService from './services/MeshService';
+import { initPush, stopPush } from './services/PushService';
 import {
   deleteMedia,
   kindFromMime,
@@ -945,13 +946,17 @@ let appStateSubscription: { remove: () => void } | null = null;
 let networkOnline = false;
 let inForeground = true;
 
-// Приём XMTP и Bluetooth работают только на переднем плане. В фоне всё
-// выключаем намеренно: у mesh нет фонового режима, а держать XMTP-стрим и
-// BLE-рекламу без пользователя — расход батареи, да и iOS всё равно
-// приостановит процесс. При возврате догон XMTP восстановит пропущенное
-// (см. listenForMessages).
+// Приём XMTP работает только на переднем плане: держать стрим без пользователя
+// — расход батареи. При возврате догон XMTP восстановит пропущенное (см.
+// listenForMessages). Bluetooth в фоне остаётся только на Android, под
+// foreground service (см. MeshService); iOS всё равно приостановит процесс.
 const applyConnectivity = () => {
   if (networkOnline && inForeground) {
+    // Здесь, а не при старте: без сети токен не получить, а приложение часто
+    // запускают именно офлайн. Успешная регистрация повторно не выполняется.
+    initNotifications()
+      .then(() => initPush())
+      .catch(() => {});
     startReceivingXMTP()
       .then(syncHistoryIfNeeded)
       .then(flushPendingMessages)
@@ -989,7 +994,7 @@ export const startServices = (): void => {
     inForeground = foreground;
     if (foreground) {
       startMesh().catch(() => console.warn('Mesh networking is unavailable'));
-    } else {
+    } else if (Platform.OS !== 'android') {
       MeshService.stop().catch(() => {});
     }
     applyConnectivity();
@@ -1002,6 +1007,7 @@ export const stopServices = async (): Promise<void> => {
   appStateSubscription?.remove();
   appStateSubscription = null;
   networkOnline = false;
+  stopPush();
   stopReceivingXMTP();
   await MeshService.stop();
 };

@@ -211,7 +211,28 @@ SDK закреплён ровно на версии `5.7.0`, чтобы патч
 - `notifyNewMessage(chatId, name)` ничего не делает, пока `AppState.currentState === 'active'`. Иначе показывает **только заголовок** «Новое сообщение от <name>» (из имени удаляются управляющие символы, длина обрезается до 64) **без текста**: текст сообщения никогда не попадает в уведомление.
 - Одно уведомление на чат (`id: chat-<chatId>`, более новое заменяет старое). Нажатие открывает приложение (но не сам чат). Никогда не бросает исключений.
 - `registerNotificationBackgroundHandler()` (вызывается в `index.js`) регистрирует пустой `onBackgroundEvent`, которого требует notifee.
-- **Ограничение:** `MessengerService` останавливает XMTP и Bluetooth при уходе приложения в фон, поэтому на практике уведомление появляется только для сообщений, пришедших за мгновение до этого или пока iOS в состоянии `inactive`, но не когда приложение закрыто или приостановлено. Для настоящей фоновой доставки понадобится foreground service на Android (на iOS аналога без push нет).
+- **Когда срабатывает:** на Android — для сообщений Bluetooth Mesh, принятых свёрнутым приложением под foreground service (см. `MeshBackgroundService`). XMTP при уходе в фон останавливается на обеих платформах, а iOS останавливает и Bluetooth, поэтому там уведомление появляется только для сообщений, пришедших за мгновение до этого или в состоянии `inactive`.
+- `showPushSignal()` — ответ на пуш, см. `PushService`. Канал создаёт сама, разрешения не запрашивает: обработчик пуша работает без экрана.
+
+#### `PushService` (`src/services/PushService.ts`)
+
+FCM/APNs через `@react-native-firebase/{app,messaging}` 27.1.0 (версии двух пакетов обязаны совпадать).
+
+- **Пуш — только «глухой» сигнал.** Обработчики не принимают аргументов: содержимое пуша не читается вообще и показывается `showPushSignal()` из `NotificationService` — заголовок «Новое сообщение», без тела, отправителя и данных, одно уведомление на всё приложение (`push-signal`). Сами сообщения приложение забирает догоном XMTP и по Bluetooth, когда его откроют; в обработчике пуша сеть не трогается.
+- Пуш с блоком `notification` система рисует сама, минуя этот код, поэтому сервер обязан слать только data-сообщения без полезных данных. **Сервера, который их отправляет, пока нет**: приложение получает токен, но никуда его не передаёт.
+- `initPush()` — разрешение, `getToken`, подписки `onMessage` и `onTokenRefresh`. Вызывается из `applyConnectivity` при сети и на переднем плане (приложение часто запускают офлайн). Вызов общий для параллельных обращений, после сбоя повторяется, не бросает. `getPushToken()` отдаёт токен из памяти; токен и текст ошибки не логируются. `stopPush()` вызывается из `stopServices`.
+- `registerPushBackgroundHandler()` вызывается в `index.js` до регистрации компонентов.
+- **Без конфигурации Firebase выключен:** `getApps()` пуст, сервис молча ничего не делает. `android/app/build.gradle` применяет плагин `google-services` только при наличии `android/app/google-services.json`, `AppDelegate` вызывает `FirebaseApp.configure()` только при наличии `GoogleService-Info.plist`. Оба файла в `.gitignore`.
+- `ios/Podfile` задаёт `USE_FRAMEWORKS=static` и `$RNFirebaseAsStaticFramework`: без них pod'ы Firebase не ставятся. iOS-часть на Linux не собиралась.
+
+#### `MeshBackgroundService` (`src/services/MeshBackgroundService.ts`)
+
+Android foreground service через `react-native-background-actions` 4.1.0, постоянное уведомление «Hybrid Messenger активен».
+
+- Тип `connectedDevice` (манифест и опция `foregroundServiceType`): у `dataSync` на Android 15 лимит 6 часов в сутки, `shortService` живёт минуты.
+- `startBackgroundMesh()` возвращает, работает ли сервис, и не бросает. Без `BLUETOOTH_*` возвращает `false`: Android 14+ бросил бы `SecurityException` в нативном коде, где JS его не поймает. Запуск и остановка идут через общую очередь.
+- Запускать надо сразу при уходе в фон: Android 12+ разрешает старт foreground service только в короткое окно после сворачивания. Библиотека глотает такой отказ нативно, и JS считает, что сервис запущен.
+- Задача (`keepAlive`) просто ждёт остановки: работают таймеры и BLE-колбэки `MeshService`, которые Headless JS не даёт заморозить.
 
 #### `HistorySyncState` (`src/services/HistorySyncState.ts`)
 
@@ -430,7 +451,7 @@ Ethereum-личность устройства.
 
 - запускает Bluetooth (`startMesh`), запрашивает разрешение на уведомления (`initNotifications`, только на переднем плане), подписывается на состояние сети и на `AppState`;
 - всякий раз, когда телефон онлайн **и приложение на переднем плане**, выполняет `startReceivingXMTP()` (инициализирует XMTP и вызывает `listenForMessages`, догоняя пропущенное начиная с самого нового уже сохранённого входящего сообщения со статусом `sent`), затем `syncHistoryIfNeeded()`, затем `flushPendingMessages()`;
-- при переходе в офлайн или в `background` останавливает стрим; в фоне также вызывает `MeshService.stop()` (Bluetooth перестаёт вещать и не расходует батарею);
+- при переходе в офлайн или в `background` останавливает стрим; в фоне на iOS также вызывает `MeshService.stop()`, а на Android Bluetooth продолжает работать под foreground service;
 - при возврате на передний план заново запускает Bluetooth и стрим, догоняющая синхронизация воспроизводит пропущенное;
 - состояние iOS `inactive` считается передним планом;
 - NetInfo сразу вызывает слушателя один раз, это покрывает старт приложения.
@@ -565,7 +586,7 @@ Ethereum-личность устройства.
 
 **Central** (`react-native-ble-plx`): `sendMessage(address, message)` сканирует эфир (таймаут 15 с), по очереди подключается к каждому устройству и читает его hello. Запись выполняется только на устройство, чей подписанный hello доказывает владение `address`.
 
-Сервис работает только на переднем плане (фоновых режимов нет): `MessengerService` останавливает его при уходе приложения в фон.
+**Фон.** На Android `start()` подписывается на `AppState`: при `background` запускает `MeshBackgroundService`, реклама, приём и relay-обход продолжают работать, при `active` сервис останавливается. Если сервис запустить нельзя (нет разрешений), радио выключается и поднимается при возврате на передний план. На iOS режимы объявлены в `Info.plist`, но `MessengerService` по-прежнему останавливает mesh при уходе в фон.
 
 **Переключатель Bluetooth.** `start()` запоминает обработчик (`wantedHandler`) и один раз подписывается на `BleManager.onStateChange`:
 
@@ -694,7 +715,8 @@ Ethereum-личность устройства.
 - **Ключи.** Приватный ключ кошелька и ключ шифрования БД XMTP (32 байта, должен оставаться неизменным между запусками) хранятся только в `react-native-keychain` с `WHEN_UNLOCKED_THIS_DEVICE_ONLY` и `AES_GCM_NO_AUTH`. Никогда не пишите их в логи, в сообщения об ошибках, в SQLite или стор. То же относится к тексту сообщений в логах.
 - **Bluetooth.** По Bluetooth не передаётся ничего читаемого: только публичные ключи, подписи и шифротекст AES-GCM. Сессионный ключ mesh эфемерный (только в памяти, новый при каждом запуске). Hello считается доверенным только по подписи кошелька, а не по тому, что заявляет устройство.
 - **Голосовые сообщения** записываются только в собственное хранилище приложения. Микрофон открыт только между двумя нажатиями (или до 2-минутного лимита, или до закрытия чата), ничего не выгружается, и единственный путь наружу — обычная отправка вложения через XMTP. Временный файл записи удаляется после отправки. Единственное логирование — собственные строки `console.log` библиотеки записи (они печатают путь к файлу); никогда не добавляйте в логи аудиоданные или содержимое файлов.
-- **Сеть.** Приложение не должно выполнять сетевых запросов, кроме как через XMTP, **с двумя намеренными исключениями: IPFS для файлов больше 700 КБ** (загрузка на IPFS-узел при отправке, скачивание через шлюз при приёме, см. `IPFSService`) **и поиск имени ENS** (см. ниже).
+- **Пуши.** Google и Apple видят всё, что идёт через FCM/APNs, а также токен устройства и IP. В пуше нельзя передавать текст, имена и любые метаданные переписки (см. `PushService`). Токен нельзя писать в логи.
+- **Сеть.** Приложение не должно выполнять сетевых запросов, кроме как через XMTP, **с тремя намеренными исключениями: FCM/APNs при настроенном Firebase** (см. `PushService`), **IPFS для файлов больше 700 КБ** (загрузка на IPFS-узел при отправке, скачивание через шлюз при приёме, см. `IPFSService`) **и поиск имени ENS** (см. ниже).
   - Туда уходят только шифротекст и CID; ключ передаётся только внутри сквозь-зашифрованного XMTP-сообщения.
   - Эти хосты видят IP-адрес телефона, а полученный IPFS-файл скачивается автоматически (до 10 МБ каждый), поэтому любой, кто может вам написать, может заставить телефон запросить CID со шлюза.
   - Адреса узлов — только https; CID проверяется по формату до подстановки в URL.
@@ -726,6 +748,7 @@ Jest использует `@react-native/jest-preset`, тесты лежат в 
 - `expo-file-system/legacy` → `__mocks__/expo-file-system-legacy.ts` (map `files` в памяти; `documentDirectory` = `file:///data/documents/`, `cacheDirectory` = `file:///data/cache/`).
 - `react-native-image-picker` → `__mocks__/react-native-image-picker.ts`, `@react-native-documents/picker` → `__mocks__/react-native-documents-picker.ts` (пикеры — `jest.fn`).
 - `rn-emoji-keyboard` → `__mocks__/rn-emoji-keyboard.tsx`, заглушка (таймеры настоящего пикера переживают тест и роняют Jest). Пока `open` = true, рендерит View с `testID="emoji-picker"`, несущий `onClose`/`onEmojiSelected`.
+- `@react-native-firebase/app` → `__mocks__/react-native-firebase-app.ts` (`getApps` по умолчанию пуст, то есть Firebase не настроен), `@react-native-firebase/messaging` → `__mocks__/react-native-firebase-messaging.ts`, `react-native-background-actions` → `__mocks__/react-native-background-actions.ts`. Тесты: `PushService.test.ts` (в том числе «враждебный» пуш и нативные конфиги), `MeshBackground.test.ts`.
 - `@notifee/react-native` → `__mocks__/notifee.ts` (`jest.fn` для `requestPermission`/`createChannel`/`displayNotification`/`onBackgroundEvent` и перечисления). `AppState.currentState` в jest-пресете RN — это `jest.fn`, то есть **не** `'active'`, поэтому пути приёма в тестах вызывают `displayNotification`, если тест не установит `AppState.currentState = 'active'`.
 - `react-native-haptic-feedback` → `__mocks__/react-native-haptic-feedback.ts` (`trigger` — `jest.fn`).
 - `@react-native-community/blur` → `__mocks__/react-native-community-blur.tsx` (`View`, сохраняющий пропсы blur).

@@ -5,16 +5,28 @@ import notifee, {
   AuthorizationStatus,
 } from '@notifee/react-native';
 
-// Только локальные уведомления: push-сервера нет. Уведомление появится, лишь
-// пока процесс приложения ещё жив в фоне и получает сообщение. На деле
-// MessengerService при уходе в фон останавливает XMTP и Bluetooth, так что
-// сюда попадает только то, что пришло за мгновение до этого (и в iOS
-// `inactive`), но не в закрытое приложение.
+// Локальные уведомления. notifyNewMessage показывает сообщение, принятое самим
+// приложением: на Android это Bluetooth Mesh в фоне (foreground service), а XMTP
+// при уходе в фон останавливается. showPushSignal показывает пришедший пуш и не
+// знает о нём ничего (см. PushService).
 //
-// Текста сообщения в уведомлении нет никогда, только от кого оно.
+// Текста сообщения в уведомлении нет никогда.
 
 export const CHANNEL_ID = 'messages';
+export const PUSH_NOTIFICATION_ID = 'push-signal';
+export const PUSH_TITLE = 'Новое сообщение';
 const MAX_NAME_LENGTH = 64;
+
+const createMessagesChannel = async (): Promise<void> => {
+  if (Platform.OS === 'android') {
+    await notifee.createChannel({
+      id: CHANNEL_ID,
+      name: 'Сообщения',
+      importance: AndroidImportance.HIGH,
+      visibility: AndroidVisibility.PRIVATE,
+    });
+  }
+};
 
 let prepared: Promise<boolean> | null = null;
 
@@ -29,14 +41,7 @@ export const initNotifications = (): Promise<boolean> => {
     if (settings.authorizationStatus === AuthorizationStatus.DENIED) {
       return false;
     }
-    if (Platform.OS === 'android') {
-      await notifee.createChannel({
-        id: CHANNEL_ID,
-        name: 'Сообщения',
-        importance: AndroidImportance.HIGH,
-        visibility: AndroidVisibility.PRIVATE,
-      });
-    }
+    await createMessagesChannel();
     return true;
   })().catch(() => {
     console.warn('Notifications are unavailable');
@@ -82,6 +87,28 @@ export const notifyNewMessage = async (
       id: `chat-${chatId}`,
       title: notificationTitle(senderName),
       // Тела нет намеренно: текст сообщения не покидает хранилище приложения.
+      android: {
+        channelId: CHANNEL_ID,
+        visibility: AndroidVisibility.PRIVATE,
+        pressAction: { id: 'default' },
+      },
+    });
+  } catch {
+    console.warn('Could not show a notification');
+  }
+};
+
+/**
+ * «Новое сообщение» в ответ на пуш: без тела, отправителя и данных. Разрешение
+ * не запрашивает: обработчик пуша работает без экрана, диалогу негде появиться.
+ * Новое уведомление заменяет предыдущее. Не бросает.
+ */
+export const showPushSignal = async (): Promise<void> => {
+  try {
+    await createMessagesChannel();
+    await notifee.displayNotification({
+      id: PUSH_NOTIFICATION_ID,
+      title: PUSH_TITLE,
       android: {
         channelId: CHANNEL_ID,
         visibility: AndroidVisibility.PRIVATE,
