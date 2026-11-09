@@ -582,7 +582,7 @@ describe('message ids (HybridText)', () => {
         (codec: { contentType: { typeId: string } }) =>
           codec.contentType.typeId,
       ),
-    ).toEqual(['text', 'ipfs-file', 'reaction']);
+    ).toEqual(['text', 'ipfs-file', 'reaction', 'wallet-key']);
   });
 
   it('sends plain text as before when there is no message id', async () => {

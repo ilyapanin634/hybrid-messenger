@@ -2,6 +2,7 @@
 // MessengerReactions (XMTP замокан).
 import NetInfo from '@react-native-community/netinfo';
 import notifee from '@notifee/react-native';
+import { Wallet } from 'ethers';
 import { useChatStore, type Message } from '../src/store/useChatStore';
 import { DatabaseService } from '../src/services/DatabaseService';
 import * as XMTPService from '../src/services/XMTPService';
@@ -33,6 +34,7 @@ jest.mock('../src/services/XMTPService', () => {
     sendMediaMessage: jest.fn(),
     sendGroupMediaMessage: jest.fn(),
     sendReaction: jest.fn(),
+    sendWalletKey: jest.fn(),
     createGroupConversation: jest.fn(),
     getGroupInfo: jest.fn(),
     listenForMessages: jest.fn(),
@@ -677,5 +679,69 @@ describe('reactions: receiving', () => {
       me: '👍',
       [ALICE.toLowerCase()]: '😮',
     });
+  });
+});
+
+describe('wallet key exchange', () => {
+  const flush = async () => {
+    for (let i = 0; i < 5; i++) {
+      await new Promise(resolve => setImmediate(resolve));
+    }
+  };
+  const stranger = new Wallet(Wallet.createRandom().privateKey);
+  const keyMessage = (extra: Record<string, unknown> = {}) => ({
+    id: 'key-1',
+    from: stranger.address,
+    sentAt: Date.now(),
+    walletKey: {
+      publicKey: stranger.signingKey.compressedPublicKey.slice(2),
+      wantsKey: false,
+    },
+    ...extra,
+  });
+
+  beforeEach(() => {
+    jest.spyOn(DatabaseService, 'getPeerKey').mockResolvedValue(null);
+    jest.spyOn(DatabaseService, 'savePeerKey').mockResolvedValue();
+    jest.spyOn(DatabaseService, 'getKeyAnnouncedAt').mockResolvedValue(null);
+    jest.spyOn(DatabaseService, 'setKeyAnnouncedAt').mockResolvedValue();
+    xmtp.sendWalletKey.mockResolvedValue('xmtp-id');
+  });
+
+  it('a key from a stranger saves the key and creates nothing else', async () => {
+    const chatsBefore = useChatStore.getState().chats.length;
+
+    await receiveXMTPMessage(keyMessage());
+
+    expect(DatabaseService.savePeerKey).toHaveBeenCalledWith(
+      stranger.address,
+      stranger.signingKey.compressedPublicKey.slice(2),
+    );
+    expect(useChatStore.getState().chats).toHaveLength(chatsBefore);
+    expect(DatabaseService.insertMessage).not.toHaveBeenCalled();
+    expect(display).not.toHaveBeenCalled();
+  });
+
+  it('ignores a key sent into a group', async () => {
+    await receiveXMTPMessage(keyMessage({ groupId: GROUP_ID }));
+
+    expect(DatabaseService.savePeerKey).not.toHaveBeenCalled();
+  });
+
+  it('announces our key after a successful direct message', async () => {
+    await sendMessage('chat-a', 'привет');
+    await flush();
+
+    expect(xmtp.sendWalletKey).toHaveBeenCalledTimes(1);
+    expect(xmtp.sendWalletKey.mock.calls[0][1]).toBe(ALICE);
+  });
+
+  it('does not announce after a failed send or a group message', async () => {
+    xmtp.sendMessage.mockRejectedValue(new Error('down'));
+    await sendMessage('chat-a', 'привет');
+    await sendMessage('group-1', 'всем привет');
+    await flush();
+
+    expect(xmtp.sendWalletKey).not.toHaveBeenCalled();
   });
 });

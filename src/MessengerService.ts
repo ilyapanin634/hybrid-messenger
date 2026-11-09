@@ -9,6 +9,7 @@ import { enqueueReceive } from './receiveQueue';
 import { OWN_SENDER_ID, senderMessageId, xmtpMessageId } from './messageIds';
 import { ensureGroupChat } from './MessengerGroups';
 import { receiveReaction } from './MessengerReactions';
+import { announceWalletKey, receiveWalletKey } from './MessengerKeyExchange';
 import * as XMTPService from './services/XMTPService';
 import { DatabaseService } from './services/DatabaseService';
 import * as MeshService from './services/MeshService';
@@ -222,6 +223,10 @@ const sendViaXMTP = async (
     };
     await (timeoutMs ? withTimeout(send(), timeoutMs) : send());
     recordSent(utf8Bytes(message.text));
+    if (target.kind === 'dm') {
+      // Заранее, пока есть интернет: пригодится «Вышке». Не отклоняется.
+      announceWalletKey(target.address);
+    }
     return 'sent';
   } catch (error) {
     // В лог только причина: ни текста сообщения, ни ключей.
@@ -611,6 +616,16 @@ export const receiveXMTPMessage = async (
     if (target) {
       const { address } = await XMTPService.initializeXMTP();
       await receiveReaction(target, incoming, address, own);
+    }
+    return;
+  }
+  if (incoming.walletKey) {
+    // Ключ кошелька нужен только для личных чатов и сам чат не создаёт.
+    if (!incoming.groupId && !own) {
+      await receiveWalletKey(incoming, {
+        chatExists: findDirectChat(incoming.from) !== undefined,
+        history: options.history === true,
+      });
     }
     return;
   }

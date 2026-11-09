@@ -253,6 +253,57 @@ describe('relay queue (mesh store-and-forward)', () => {
     expect(String(calls[4][0])).toContain('ORDER BY seenAt DESC LIMIT ?');
   });
 
+  it('caps stored peer keys but never evicts people we have a chat with', async () => {
+    execute.mockClear();
+
+    await DatabaseService.savePeerKey('0xABC', '02ff');
+
+    const [statement, params] = execute.mock.calls[1];
+    expect(String(statement)).toContain('DELETE FROM mesh_peers');
+    expect(String(statement)).toContain('SELECT lower(peerAddress) FROM chats');
+    expect(String(statement)).toContain('ORDER BY seenAt DESC LIMIT ?');
+    expect(params).toEqual([5000]);
+  });
+
+  it('counts carried envelopes per writing device', async () => {
+    execute.mockClear();
+    execute.mockResolvedValueOnce({ rows: [{ count: 7 }] });
+
+    await expect(DatabaseService.countRelayFromSource('AA:BB')).resolves.toBe(
+      7,
+    );
+
+    expect(execute).toHaveBeenCalledWith(
+      "SELECT COUNT(*) AS count FROM relay_queue WHERE kind = 'carried' AND source = ?;",
+      ['AA:BB'],
+    );
+  });
+
+  it('adds the source column to older databases', async () => {
+    execute.mockClear();
+    await DatabaseService.init();
+    const statements = execute.mock.calls.map(call => String(call[0]));
+    expect(statements.join('\n')).toContain('ADD COLUMN source');
+  });
+
+  it('remembers when our key was announced to an address', async () => {
+    execute.mockClear();
+    execute.mockResolvedValueOnce({ rows: [{ announcedAt: 900 }] });
+    await expect(DatabaseService.getKeyAnnouncedAt('0xABC')).resolves.toBe(900);
+    execute.mockResolvedValueOnce({ rows: [] });
+    await expect(
+      DatabaseService.getKeyAnnouncedAt('0xdef'),
+    ).resolves.toBeNull();
+
+    await DatabaseService.setKeyAnnouncedAt('0xABC', 1000);
+
+    expect(execute.mock.calls[0][1]).toEqual(['0xabc']);
+    expect(execute.mock.calls[2]).toEqual([
+      'INSERT OR REPLACE INTO key_announcements (address, announcedAt) VALUES (?, ?);',
+      ['0xabc', 1000],
+    ]);
+  });
+
   it('switches the database to WAL on init', async () => {
     execute.mockClear();
     await DatabaseService.init();
@@ -270,6 +321,9 @@ describe('relay queue (mesh store-and-forward)', () => {
     expect(statements).toContain('CREATE TABLE IF NOT EXISTS relay_queue');
     expect(statements).toContain('CREATE TABLE IF NOT EXISTS mesh_peers');
     expect(statements).toContain('CREATE TABLE IF NOT EXISTS relay_seen');
+    expect(statements).toContain(
+      'CREATE TABLE IF NOT EXISTS key_announcements',
+    );
     expect(statements).toContain('CREATE TABLE IF NOT EXISTS contacts');
     // Старые базы получают колонку миграцией, а не вместе с CREATE TABLE.
     expect(statements).toContain('ADD COLUMN isPinned');
@@ -289,6 +343,7 @@ describe('relay queue (mesh store-and-forward)', () => {
         null,
         0,
         1000,
+        null,
       ],
     );
   });
@@ -321,7 +376,8 @@ describe('relay queue (mesh store-and-forward)', () => {
     expect(calls[1]).toEqual([42]);
     expect(calls[2]).toEqual(['x']);
     expect(calls[3]).toEqual(['0xabc', '02ff', expect.any(Number)]);
-    expect(calls[4]).toEqual(['0xabc']);
+    expect(calls[4]).toEqual([5000]);
+    expect(calls[5]).toEqual(['0xabc']);
   });
 });
 
@@ -358,6 +414,7 @@ describe('first launch and sign-out', () => {
       'DELETE FROM relay_queue;',
       'DELETE FROM relay_seen;',
       'DELETE FROM mesh_peers;',
+      'DELETE FROM key_announcements;',
       expect.stringContaining('INSERT OR IGNORE INTO chats'),
     ]);
     expect(tx.execute).toHaveBeenLastCalledWith(expect.any(String), [

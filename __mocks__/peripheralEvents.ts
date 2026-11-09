@@ -1,7 +1,11 @@
 // Мок src/services/ble/peripheralEvents поверх фейкового радио.
 import { deviceFor, radio } from './fakeRadio';
 
-export type PeripheralWrite = { characteristicUuid: string; value: string };
+export type PeripheralWrite = {
+  characteristicUuid: string;
+  value: string;
+  device?: string;
+};
 
 const SELF = radio.self;
 

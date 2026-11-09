@@ -27,6 +27,7 @@ import type { NativeStackScreenProps } from '@react-navigation/native-stack';
 import { useChatStore, type Message } from '../store/useChatStore';
 import * as MessengerService from '../MessengerService';
 import { reactToMessage } from '../MessengerReactions';
+import { announceWalletKey } from '../MessengerKeyExchange';
 import type { RootStackParamList } from '../navigation/types';
 import MessageBubble from '../components/chat/MessageBubble';
 import DateChip from '../components/chat/DateChip';
@@ -167,6 +168,15 @@ export default function ChatScreen({ navigation, route }: ChatScreenProps) {
     // Открытого чата больше нет: входящие снова считаются непрочитанными.
     return () => setCurrentChat(null);
   }, [chatId, setCurrentChat]);
+
+  // Ключ кошелька заранее, пока есть интернет: пригодится «Вышке». В скрытом
+  // режиме не отправляем: собеседник понял бы, что чат открыли.
+  const directPeerAddress = chat?.peerAddress;
+  useEffect(() => {
+    if (directPeerAddress && !useChatStore.getState().hiddenRead) {
+      announceWalletKey(directPeerAddress);
+    }
+  }, [directPeerAddress]);
 
   // Список перевёрнут (offset 0 — самое новое сообщение), поэтому строки идут от
   // новых к старым, а «конец» списка — самое старое загруженное сообщение.

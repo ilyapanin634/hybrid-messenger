@@ -279,6 +279,18 @@ describe('sending to groups', () => {
     expect(group.send).toHaveBeenCalledWith(reaction, reactionType);
     expect(dm.send).toHaveBeenCalledWith(reaction, reactionType);
   });
+
+  it('sends a wallet key with its own content type, only to a DM', async () => {
+    const { sendWalletKey } = loadService();
+    const { client, dm } = makeClient();
+    const content = { publicKey: `02${'a'.repeat(64)}`, wantsKey: true };
+
+    await sendWalletKey(client as never, ALICE, content);
+
+    expect(dm.send).toHaveBeenCalledWith(content, {
+      contentType: expect.objectContaining({ typeId: 'wallet-key' }),
+    });
+  });
 });
 
 describe('receiving from groups', () => {
@@ -345,6 +357,25 @@ describe('receiving from groups', () => {
     );
 
     expect(incoming).toMatchObject({ groupId: GROUP_ID, reaction });
+    expect(incoming?.text).toBeUndefined();
+  });
+
+  it('reads a wallet key', async () => {
+    const { toIncomingMessage } = loadService();
+    const { client } = makeClient();
+    const walletKey = { publicKey: `02${'a'.repeat(64)}`, wantsKey: false };
+
+    const incoming = await toIncomingMessage(
+      client as never,
+      decoded({
+        topic: 'dm-topic',
+        contentTypeId: 'hybridmessenger.app/wallet-key:1.0',
+        nativeContent: {},
+        content: () => walletKey,
+      }) as never,
+    );
+
+    expect(incoming).toMatchObject({ walletKey, from: getAddress(ALICE) });
     expect(incoming?.text).toBeUndefined();
   });
 

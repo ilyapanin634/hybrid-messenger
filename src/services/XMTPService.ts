@@ -37,6 +37,12 @@ import {
   HybridReactionCodec,
   type HybridReaction,
 } from './HybridReactionCodec';
+import {
+  WALLET_KEY_TYPE,
+  WALLET_KEY_TYPE_ID,
+  WalletKeyCodec,
+  type WalletKeyMessage,
+} from './WalletKeyCodec';
 
 // ─── XMTP: онлайн-транспорт. Как устроено и почему так ────────────────────
 //
@@ -153,6 +159,7 @@ export const initializeXMTP = (): Promise<XMTPSession> => {
           new HybridTextCodec(),
           new IPFSFileCodec(),
           new HybridReactionCodec(),
+          new WalletKeyCodec(),
         ],
       });
       return { client, address: wallet.address };
@@ -281,6 +288,16 @@ export const sendReaction = async (
 ): Promise<string> => {
   const conversation = await openConversation(client, target);
   return conversation.send(reaction, { contentType: HYBRID_REACTION_TYPE });
+};
+
+/** Передаёт публичный ключ кошелька в личный чат (см. MessengerKeyExchange). */
+export const sendWalletKey = async (
+  client: Client,
+  recipientAddress: string,
+  content: WalletKeyMessage,
+): Promise<string> => {
+  const dm = await findDm(client, recipientAddress);
+  return dm.send(content, { contentType: WALLET_KEY_TYPE });
 };
 
 // XMTP-сообщение ограничено примерно 1 МБ, а base64 добавляет ещё треть.
@@ -528,6 +545,8 @@ export type IncomingXMTPMessage = {
   groupId?: string;
   // Реакция на прежнее сообщение (текста нет, пузыря не будет).
   reaction?: HybridReaction;
+  // Публичный ключ кошелька собеседника (служебное, в чате не показывается).
+  walletKey?: WalletKeyMessage;
   // Изменилось название или состав группы (в том числе нас в неё добавили).
   groupUpdate?: boolean;
   // id, который дало сообщению приложение отправителя (HybridText), если есть.
@@ -587,6 +606,9 @@ const readBody = (message: DecodedMessage): MessageBody | null => {
   }
   if (message.contentTypeId === HYBRID_REACTION_TYPE_ID) {
     return { reaction: message.content() as unknown as HybridReaction };
+  }
+  if (message.contentTypeId === WALLET_KEY_TYPE_ID) {
+    return { walletKey: message.content() as unknown as WalletKeyMessage };
   }
   if (content.groupUpdated) {
     return { groupUpdate: true };

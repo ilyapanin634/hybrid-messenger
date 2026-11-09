@@ -43,6 +43,10 @@ jest.mock('../src/MessengerReactions', () => ({
   reactToMessage: jest.fn(async () => {}),
 }));
 
+jest.mock('../src/MessengerKeyExchange', () => ({
+  announceWalletKey: jest.fn(async () => {}),
+}));
+
 jest.mock('../src/MessengerGroups', () => {
   class GroupCreateError extends Error {}
   return { GroupCreateError, createGroup: jest.fn() };
@@ -323,6 +327,34 @@ describe('location', () => {
     expect(tree.root.findAllByProps({ testID: 'location-card' })).toHaveLength(
       0,
     );
+  });
+});
+
+describe('wallet key when a chat opens', () => {
+  const announce = () =>
+    require('../src/MessengerKeyExchange').announceWalletKey as jest.Mock;
+
+  afterEach(() => useChatStore.setState({ hiddenRead: false }));
+
+  it('announces our key in a direct chat', () => {
+    renderChat('c1');
+
+    expect(announce()).toHaveBeenCalledTimes(1);
+    expect(announce()).toHaveBeenCalledWith(ALICE);
+  });
+
+  it('does not announce in a group', () => {
+    renderChat('g1');
+
+    expect(announce()).not.toHaveBeenCalled();
+  });
+
+  it('stays silent in hidden mode, so the peer cannot tell the chat was opened', () => {
+    useChatStore.setState({ hiddenRead: true });
+
+    renderChat('c1');
+
+    expect(announce()).not.toHaveBeenCalled();
   });
 });
 

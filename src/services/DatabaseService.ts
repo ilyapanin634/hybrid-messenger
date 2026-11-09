@@ -62,6 +62,7 @@ export type StorageUsage = {
 };
 
 const MAX_RELAY_SEEN_ROWS = 5000;
+const MAX_PEER_KEYS = 5000;
 
 export type RelayKind = 'own' | 'carried';
 
@@ -79,6 +80,8 @@ export type RelayEntry = {
   envelope: string | null;
   // Сколько прыжков уже сделано. В таблице — колонка `hops`.
   hopCount: number;
+  // carried: BLE-адрес устройства, передавшего конверт (на iOS неизвестен).
+  source?: string | null;
   createdAt: number;
 };
 
@@ -308,9 +311,11 @@ export const DatabaseService = {
     await database.execute(
       'CREATE INDEX IF NOT EXISTS relay_queue_createdAt_idx ON relay_queue (createdAt);',
     );
-    // Публичные ключи кошельков тех, кого встречали по Bluetooth (из их
-    // подписанного hello). Данные публичные; нужны, чтобы запечатывать для
-    // них ретранслируемые сообщения.
+    // BLE-адрес устройства, передавшего чужой конверт: квота на одно устройство.
+    await addColumnIfMissing(database, 'relay_queue', 'source', 'TEXT');
+    // Публичные ключи кошельков: из подписанного hello при встрече по
+    // Bluetooth или из обмена через XMTP. Данные публичные; нужны, чтобы
+    // запечатывать для них ретранслируемые сообщения.
     await database.execute(`
       CREATE TABLE IF NOT EXISTS mesh_peers (
         address TEXT PRIMARY KEY,
@@ -330,6 +335,14 @@ export const DatabaseService = {
     await database.execute(
       'CREATE INDEX IF NOT EXISTS relay_seen_seenAt_idx ON relay_seen (seenAt);',
     );
+
+    // Кому и когда мы передали ключ кошелька через XMTP (MessengerKeyExchange).
+    await database.execute(`
+      CREATE TABLE IF NOT EXISTS key_announcements (
+        address TEXT PRIMARY KEY,
+        announcedAt INTEGER NOT NULL
+      );
+    `);
 
     await ensureSavedChat(database);
 
@@ -351,6 +364,7 @@ export const DatabaseService = {
       await tx.execute('DELETE FROM relay_queue;');
       await tx.execute('DELETE FROM relay_seen;');
       await tx.execute('DELETE FROM mesh_peers;');
+      await tx.execute('DELETE FROM key_announcements;');
       await tx.execute(
         'INSERT OR IGNORE INTO chats (id, name, lastMessage, unreadCount, updatedAt) VALUES (?, ?, ?, ?, ?);',
         [SAVED_CHAT_ID, SAVED_CHAT_NAME, '', 0, 0],
@@ -801,7 +815,7 @@ export const DatabaseService = {
   /** Добавляет запись; если запись с таким id уже есть, она не меняется. */
   enqueueRelay: async (entry: RelayEntry): Promise<void> => {
     await getDatabase().execute(
-      'INSERT OR IGNORE INTO relay_queue (id, kind, tag, recipient, payload, envelope, hops, createdAt) VALUES (?, ?, ?, ?, ?, ?, ?, ?);',
+      'INSERT OR IGNORE INTO relay_queue (id, kind, tag, recipient, payload, envelope, hops, createdAt, source) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?);',
       [
         entry.id,
         entry.kind,
@@ -811,6 +825,7 @@ export const DatabaseService = {
         entry.envelope,
         entry.hopCount,
         entry.createdAt,
+        entry.source ?? null,
       ],
     );
   },
@@ -903,10 +918,46 @@ export const DatabaseService = {
     return Number(result.rows[0]?.count ?? 0);
   },
 
-  savePeerKey: async (address: string, publicKey: string): Promise<void> => {
+  /** Сколько чужих конвертов сейчас занято от этого BLE-устройства. */
+  countRelayFromSource: async (source: string): Promise<number> => {
+    const result = await getDatabase().execute(
+      "SELECT COUNT(*) AS count FROM relay_queue WHERE kind = 'carried' AND source = ?;",
+      [source],
+    );
+    return Number(result.rows[0]?.count ?? 0);
+  },
+
+  getKeyAnnouncedAt: async (address: string): Promise<number | null> => {
+    const result = await getDatabase().execute(
+      'SELECT announcedAt FROM key_announcements WHERE address = ? LIMIT 1;',
+      [address.toLowerCase()],
+    );
+    const announcedAt = result.rows[0]?.announcedAt;
+    return announcedAt === undefined ? null : Number(announcedAt);
+  },
+
+  setKeyAnnouncedAt: async (
+    address: string,
+    announcedAt: number,
+  ): Promise<void> => {
     await getDatabase().execute(
+      'INSERT OR REPLACE INTO key_announcements (address, announcedAt) VALUES (?, ?);',
+      [address.toLowerCase(), announcedAt],
+    );
+  },
+
+  savePeerKey: async (address: string, publicKey: string): Promise<void> => {
+    const database = getDatabase();
+    await database.execute(
       'INSERT OR REPLACE INTO mesh_peers (address, publicKey, seenAt) VALUES (?, ?, ?);',
       [address.toLowerCase(), publicKey, Date.now()],
+    );
+    // Новый XMTP-адрес ничего не стоит, поэтому таблице нужен потолок. Ключи
+    // тех, с кем есть чат, не вытесняются: иначе поток мусора лишил бы их
+    // доставки через курьеров.
+    await database.execute(
+      'DELETE FROM mesh_peers WHERE address NOT IN (SELECT lower(peerAddress) FROM chats WHERE peerAddress IS NOT NULL) AND address NOT IN (SELECT address FROM mesh_peers ORDER BY seenAt DESC LIMIT ?);',
+      [MAX_PEER_KEYS],
     );
   },
 

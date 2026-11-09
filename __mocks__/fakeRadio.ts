@@ -14,7 +14,11 @@ export type FakeDevice = {
   advertiseOptions?: unknown;
   values: Map<string, Uint8Array>;
   writeListeners: Set<
-    (write: { characteristicUuid: string; value: string }) => void
+    (write: {
+      characteristicUuid: string;
+      value: string;
+      device?: string;
+    }) => void
   >;
 };
 
@@ -27,6 +31,8 @@ export type FakeRadio = {
   mtu: number;
   // Позволяет тесту портить байты на лету.
   tamper?: (bytes: Uint8Array) => Uint8Array;
+  // iOS не сообщает, какое устройство записало данные.
+  hideWriter?: boolean;
   // Слушатели BleManager.onStateChange (по каждому телефону); см. setBluetoothState.
   stateListeners: Set<(state: string) => void>;
   reset: () => void;
@@ -50,6 +56,7 @@ export const radio: FakeRadio = (holder.__fakeRadio ??= {
     this.bluetoothState = 'PoweredOn';
     this.mtu = 185;
     this.tamper = undefined;
+    this.hideWriter = undefined;
     this.stateListeners.clear();
   },
 });

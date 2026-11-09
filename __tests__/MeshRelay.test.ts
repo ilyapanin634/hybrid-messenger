@@ -65,6 +65,10 @@ const makeDatabase = (
   },
   countRelay: async (kind?: string) =>
     [...queue.values()].filter(entry => !kind || entry.kind === kind).length,
+  countRelayFromSource: async (source: string) =>
+    [...queue.values()].filter(
+      entry => entry.kind === 'carried' && entry.source === source,
+    ).length,
   savePeerKey: async (address: string, key: string) => {
     peerKeys.set(address.toLowerCase(), key);
   },
@@ -669,6 +673,173 @@ it('forgetQueuedMessage removes our own queued message', async () => {
   await alice.mesh.forgetQueuedMessage('msg-77');
 
   expect(alice.queue.size).toBe(0);
+});
+
+describe('wallet key learned over XMTP', () => {
+  const knowKey = (holder: Phone, owner: Phone) =>
+    holder.peerKeys.set(
+      owner.wallet.address.toLowerCase(),
+      owner.wallet.signingKey.compressedPublicKey.slice(2),
+    );
+
+  it('reaches someone we never met over Bluetooth, through a courier', async () => {
+    const alice = phone('alice');
+    const bob = phone('bob');
+    const carol = phone('carol');
+    knowKey(alice, bob);
+    await start(alice);
+    await withFakeScan(() =>
+      alice.mesh.sendMessage(bob.wallet.address, message()),
+    );
+    expect([...alice.queue.values()][0].envelope).not.toBeNull();
+
+    await start(carol);
+    await withFakeScan(() => alice.mesh.relaySweep());
+    await flush();
+    await alice.mesh.stop();
+    await start(bob);
+    await withFakeScan(() => carol.mesh.relaySweep());
+    await flush();
+
+    expect(bob.inbox).toEqual([
+      { from: alice.wallet.address, ...message(), hopCount: 1 },
+    ]);
+  });
+
+  it('seals a message that was queued before the key arrived', async () => {
+    const alice = phone('alice');
+    const bob = phone('bob');
+    const carol = phone('carol');
+    await start(alice);
+    await withFakeScan(() =>
+      alice.mesh.sendMessage(bob.wallet.address, message()),
+    );
+    expect([...alice.queue.values()][0].envelope).toBeNull();
+
+    knowKey(alice, bob);
+    await start(carol);
+    await withFakeScan(() => alice.mesh.relaySweep());
+    await flush();
+
+    expect([...carol.queue.values()]).toHaveLength(1);
+  });
+});
+
+describe('quota per writing device', () => {
+  const seed = (holder: Phone, source: string, count: number) => {
+    for (let i = 0; i < count; i++) {
+      holder.queue.set(`carried-${source}-${i}`, {
+        id: `carried-${source}-${i}`,
+        kind: 'carried',
+        tag: 'ff'.repeat(8),
+        recipient: null,
+        payload: '',
+        envelope: 'AA==',
+        hopCount: 1,
+        createdAt: Date.now(),
+        source,
+      });
+    }
+  };
+
+  // Alice знает ключ Bob и передаёт конверт для него курьеру Carol.
+  const handOverFromAlice = async (carol: Phone) => {
+    const alice = phone('alice');
+    const bob = phone('bob');
+    alice.peerKeys.set(
+      bob.wallet.address.toLowerCase(),
+      bob.wallet.signingKey.compressedPublicKey.slice(2),
+    );
+    await start(alice);
+    await withFakeScan(() =>
+      alice.mesh.sendMessage(bob.wallet.address, message()),
+    );
+    await start(carol);
+    await withFakeScan(() => alice.mesh.relaySweep());
+    await flush();
+    return { alice, bob };
+  };
+
+  const carriedFromAlice = (carol: Phone) =>
+    [...carol.queue.values()].filter(
+      entry => !entry.id.startsWith('carried-alice-'),
+    );
+
+  it('remembers which device handed over the envelope', async () => {
+    const carol = phone('carol');
+    await handOverFromAlice(carol);
+
+    expect([...carol.queue.values()]).toEqual([
+      expect.objectContaining({ kind: 'carried', source: 'alice' }),
+    ]);
+  });
+
+  it('accepts the last free slot of a device', async () => {
+    const carol = phone('carol');
+    seed(carol, 'alice', 19);
+
+    await handOverFromAlice(carol);
+
+    expect(carriedFromAlice(carol)).toHaveLength(1);
+  });
+
+  it('drops an envelope over the quota and can still take it from others', async () => {
+    const carol = phone('carol');
+    seed(carol, 'alice', 20);
+
+    await handOverFromAlice(carol);
+
+    expect(carriedFromAlice(carol)).toHaveLength(0);
+    // Журнал не тронут: тот же конверт сможет принести другой курьер.
+    expect(carol.seen.size).toBe(0);
+  });
+
+  it('one flooding device does not use up the slots of another', async () => {
+    const carol = phone('carol');
+    seed(carol, 'mallory', 20);
+
+    await handOverFromAlice(carol);
+
+    expect(carriedFromAlice(carol).filter(e => e.source === 'alice')).toEqual([
+      expect.objectContaining({ source: 'alice' }),
+    ]);
+  });
+
+  it('a device over the quota can still deliver to the addressee', async () => {
+    const alice = phone('alice');
+    const bob = phone('bob');
+    const carol = phone('carol');
+    alice.peerKeys.set(
+      bob.wallet.address.toLowerCase(),
+      bob.wallet.signingKey.compressedPublicKey.slice(2),
+    );
+    await start(alice);
+    await withFakeScan(() =>
+      alice.mesh.sendMessage(bob.wallet.address, message()),
+    );
+    await start(carol);
+    await withFakeScan(() => alice.mesh.relaySweep());
+    await flush();
+    await alice.mesh.stop();
+    seed(bob, 'carol', 20);
+
+    await start(bob);
+    await withFakeScan(() => carol.mesh.relaySweep());
+    await flush();
+
+    expect(bob.inbox).toHaveLength(1);
+  });
+
+  it('without a device id (iOS) only the overall limit applies', async () => {
+    radio.hideWriter = true;
+    const carol = phone('carol');
+
+    await handOverFromAlice(carol);
+
+    const [carried] = [...carol.queue.values()];
+    expect(carried.kind).toBe('carried');
+    expect(carried.source).toBeNull();
+  });
 });
 
 it('still rejects (and queues nothing) when Bluetooth is off', async () => {

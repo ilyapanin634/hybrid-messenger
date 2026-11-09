@@ -40,6 +40,7 @@ it('handles Android events (string id, short field names)', () => {
   expect(received).toHaveBeenCalledWith({
     characteristicUuid: '5220934f-26cd-4f71-b23b-094cddbae966',
     value: 'AQID',
+    device: 'AA:BB',
   });
 });
 

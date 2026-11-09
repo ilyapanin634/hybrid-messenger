@@ -82,6 +82,7 @@ export class BleManager {
         listener({
           characteristicUuid: characteristic.toLowerCase(),
           value: delivered,
+          ...(radio.hideWriter ? {} : { device: this.self }),
         }),
       );
       return { id };

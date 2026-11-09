@@ -21,6 +21,7 @@ import {
   type PeerHello,
 } from './MeshCrypto';
 import {
+  MAX_CARRIED_PER_DEVICE,
   RELAY_SEEN_TTL_MS,
   RELAY_TTL_MS,
   acceptsHopCount,
@@ -380,10 +381,12 @@ const startPeripheral = async (
       if (write.characteristicUuid === RELAY_UUID) {
         const relayFrame = relayReassembler.push(fromBase64(write.value));
         if (relayFrame) {
-          receiveRelayFrameInOrder(relayFrame, onMessage).catch(() => {
-            // Подделка, мусор или очередь недоступна. Байты не логируем.
-            console.warn('Dropped an invalid relay frame');
-          });
+          receiveRelayFrameInOrder(relayFrame, onMessage, write.device).catch(
+            () => {
+              // Подделка, мусор или очередь недоступна. Байты не логируем.
+              console.warn('Dropped an invalid relay frame');
+            },
+          );
         }
         return;
       }
@@ -622,8 +625,8 @@ const handedOver = new Map<string, Set<string>>();
 /**
  * Запечатанный конверт записи. Свои записи запечатываются, как только
  * становится известен ключ кошелька получателя (с прошлой встречи по
- * Bluetooth). null — запечатать пока нельзя, тогда доставит только прямая
- * встреча.
+ * Bluetooth или через XMTP). null — запечатать пока нельзя, тогда доставит
+ * только прямая встреча.
  *
  * Почему конверт запечатывается ОДИН раз и хранится: курьеры отбрасывают
  * дубли по хэшу конверта. Если бы мы запечатывали заново на каждую встречу
@@ -796,6 +799,7 @@ const exchangeWithPeer = async (
 const receiveRelayFrame = async (
   frame: Uint8Array,
   onMessage: MeshMessageHandler,
+  source?: string,
 ): Promise<void> => {
   const decoded = decodeRelayFrame(frame);
   if (!decoded || !acceptsHopCount(decoded.hopCount)) {
@@ -834,6 +838,14 @@ const receiveRelayFrame = async (
   if ((await DatabaseService.countRelay('carried')) >= MAX_CARRIED_ENTRIES) {
     return;
   }
+  // В журнал не заносим: этот же конверт сможет принести другой курьер.
+  if (
+    source &&
+    (await DatabaseService.countRelayFromSource(source)) >=
+      MAX_CARRIED_PER_DEVICE
+  ) {
+    return;
+  }
   await DatabaseService.enqueueRelay({
     id: `carried-${seenId}`,
     kind: 'carried',
@@ -843,6 +855,7 @@ const receiveRelayFrame = async (
     envelope: toBase64(decoded.envelope),
     hopCount: decoded.hopCount,
     createdAt: Date.now(),
+    source: source ?? null,
   });
   await DatabaseService.markRelaySeen(seenId, Date.now());
   lastProbedAt.clear();
@@ -855,9 +868,10 @@ let relayReceiveQueue: Promise<void> = Promise.resolve();
 const receiveRelayFrameInOrder = (
   frame: Uint8Array,
   onMessage: MeshMessageHandler,
+  source?: string,
 ): Promise<void> => {
   const result = relayReceiveQueue.then(() =>
-    receiveRelayFrame(frame, onMessage),
+    receiveRelayFrame(frame, onMessage, source),
   );
   relayReceiveQueue = result.catch(() => {});
   return result;

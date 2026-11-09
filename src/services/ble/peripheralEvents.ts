@@ -11,9 +11,13 @@ export type PeripheralWrite = {
   characteristicUuid: string;
   // Байты в base64.
   value: string;
+  // BLE-адрес записавшего устройства. Есть только на Android: iOS-часть
+  // библиотеки его не присылает.
+  device?: string;
 };
 
 type NativeWriteEvent = {
+  device?: string;
   characteristic?: string;
   characteristicUUID?: string;
   value?: string | null;
@@ -35,6 +39,7 @@ export const subscribeToWrites = (
         listener({
           characteristicUuid: characteristicUuid.toLowerCase(),
           value: event.value,
+          ...(event.device ? { device: event.device } : {}),
         });
       }
     },
