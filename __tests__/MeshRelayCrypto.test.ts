@@ -122,7 +122,7 @@ describe('routing tags and frames', () => {
     const envelope = await sealEnvelope(alice, bobKey(), payload());
     const frame = encodeRelayFrame(2, routingTag(bob.address), envelope);
     const decoded = decodeRelayFrame(frame)!;
-    expect(decoded.hops).toBe(2);
+    expect(decoded.hopCount).toBe(2);
     expect(Buffer.from(decoded.tag)).toEqual(
       Buffer.from(routingTag(bob.address)),
     );

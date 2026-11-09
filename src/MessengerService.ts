@@ -148,15 +148,15 @@ const sendViaMesh = async (
     return 'failed';
   }
   try {
-    // 'delivered' или 'queued' (relay_queue: передастся, когда рядом окажется
-    // собеседник или телефон, готовый его донести). Оба случая считаются
-    // «отдано в mesh»; очередь повторов всё равно потом отправит через XMTP.
-    await MeshService.sendMessage(peerAddress, {
+    // 'queued' — собеседника рядом нет, сообщение ждёт в relay_queue курьера
+    // или встречи с ним («Вышка»); статус станет `sent`, когда его заберут (см.
+    // markRelayed). Очередь повторов всё равно попробует отправить через XMTP.
+    const result = await MeshService.sendMessage(peerAddress, {
       id: message.id,
       text: message.text,
       timestamp: message.timestamp,
     });
-    return 'mesh';
+    return result === 'queued' ? 'searching' : 'mesh';
   } catch (error) {
     // В лог только причина: ни текста сообщения, ни ключей.
     console.warn('Mesh send failed:', describeError(error));
@@ -509,8 +509,20 @@ export const receiveMeshMessage = async (
 /** Запускает рекламу и приём по Bluetooth. Вызывать один раз при старте. */
 export const startMesh = (): Promise<void> =>
   MeshService.start(message => {
-    enqueueReceive(() => receiveMeshMessage(message));
-  });
+    let stored = false;
+    return enqueueReceive(async () => {
+      await receiveMeshMessage(message);
+      stored = true;
+    }).then(() => stored);
+  }, markRelayed);
+
+/** Наше сообщение из relay_queue забрал курьер или сам адресат. */
+const markRelayed = (messageId: string, recipient: string): void => {
+  const chat = findDirectChat(recipient);
+  if (chat) {
+    settleStatus(chat.id, messageId, 'sent').catch(() => {});
+  }
+};
 
 // ---------------------------------------------------------------------------
 // Входящие XMTP
@@ -849,9 +861,14 @@ export const syncHistoryIfNeeded = (): Promise<void> => {
 // Повторяем и `failed`, и `mesh`: у Bluetooth нет подтверждения доставки,
 // так что `mesh` значит лишь «отдали в радио/в очередь». XMTP-копия
 // гарантирует доставку, а дубль получатель отбросит.
-const canRetry = (message: Message) =>
+// `sent` у сообщения, которое ещё лежит в relay_queue, значит лишь «забрал
+// курьер»: он может и не встретить адресата, поэтому XMTP остаётся страховкой.
+const canRetry = (message: Message, inRelayQueue: Set<string>) =>
   message.senderId === OWN_SENDER_ID &&
-  (message.status === 'failed' || message.status === 'mesh') &&
+  (message.status === 'failed' ||
+    message.status === 'mesh' ||
+    message.status === 'searching' ||
+    (message.status === 'sent' && inRelayQueue.has(message.id))) &&
   // Файл уже удалён: без него ушла бы только подпись.
   (message.mediaUrl || !message.mediaKind) &&
   (message.mediaUrl
@@ -863,6 +880,9 @@ const flushOnce = async (): Promise<void> => {
     return;
   }
   const { chats, messages } = useChatStore.getState();
+  const inRelayQueue = new Set(
+    await DatabaseService.getOwnRelayMessageIds().catch(() => []),
+  );
   const queue: {
     chatId: string;
     target: XMTPService.XMTPTarget;
@@ -874,7 +894,7 @@ const flushOnce = async (): Promise<void> => {
       continue;
     }
     for (const message of messages[chat.id] ?? []) {
-      if (canRetry(message)) {
+      if (canRetry(message, inRelayQueue)) {
         queue.push({ chatId: chat.id, target, message });
       }
     }
@@ -893,7 +913,8 @@ const flushOnce = async (): Promise<void> => {
           target,
         )
       : await sendViaXMTP(message, target);
-    if (status !== message.status) {
+    // Уже `sent` (у курьера): неудачная страховка не должна краснеть.
+    if (status !== message.status && message.status !== 'sent') {
       await settleStatus(chatId, message.id, status);
     }
     if (status === 'sent' && !message.mediaUrl && target.kind === 'dm') {

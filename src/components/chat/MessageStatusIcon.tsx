@@ -12,6 +12,7 @@ export const STATUS_DESCRIPTIONS: Record<MessageStatus, string> = {
   pending: 'Sending',
   sent: 'Sent',
   mesh: 'Sent via Bluetooth',
+  searching: 'Отправлено в эфир (поиск пути)',
   failed: 'Not sent',
   read: 'Read',
 };
@@ -44,7 +45,12 @@ export default function MessageStatusIcon({
       accessibilityLabel={STATUS_DESCRIPTIONS[status]}
       testID={`status-${status}`}
     >
-      {status === 'pending' ? <Clock /> : null}
+      {status === 'pending' || status === 'searching' ? <Clock /> : null}
+      {status === 'searching' ? (
+        <Text style={[styles.via, styles.searching]}>
+          {STATUS_DESCRIPTIONS.searching}
+        </Text>
+      ) : null}
       {status === 'sent' || status === 'mesh' ? <Dot /> : null}
       {status === 'read' ? (
         <>
@@ -88,6 +94,10 @@ const createStyles = (c: Palette) =>
       position: 'absolute',
       backgroundColor: c.textSecondary,
       borderRadius: HAND / 2,
+    },
+    // Длинная подпись не должна выталкивать время за край пузыря.
+    searching: {
+      flexShrink: 1,
     },
     // Стрелка на 12.
     hourHand: {

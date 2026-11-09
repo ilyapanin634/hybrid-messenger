@@ -61,6 +61,8 @@ export type StorageUsage = {
   databaseBytes: number;
 };
 
+const MAX_RELAY_SEEN_ROWS = 5000;
+
 export type RelayKind = 'own' | 'carried';
 
 /** Строка relay_queue (см. init()). */
@@ -75,7 +77,8 @@ export type RelayEntry = {
   payload: string;
   // Запечатанный конверт в base64, когда он уже есть.
   envelope: string | null;
-  hops: number;
+  // Сколько прыжков уже сделано. В таблице — колонка `hops`.
+  hopCount: number;
   createdAt: number;
 };
 
@@ -316,6 +319,18 @@ export const DatabaseService = {
       );
     `);
 
+    // Какие конверты этот телефон уже принимал («Вышка»). Без журнала сообщение
+    // ходило бы по кругу: доставленная и удалённая запись принималась бы снова.
+    await database.execute(`
+      CREATE TABLE IF NOT EXISTS relay_seen (
+        envelopeId TEXT PRIMARY KEY,
+        seenAt INTEGER NOT NULL
+      );
+    `);
+    await database.execute(
+      'CREATE INDEX IF NOT EXISTS relay_seen_seenAt_idx ON relay_seen (seenAt);',
+    );
+
     await ensureSavedChat(database);
 
     if (isNewDatabase) {
@@ -334,6 +349,7 @@ export const DatabaseService = {
       // Ники — данные прежней личности, новая не должна их наследовать.
       await tx.execute('DELETE FROM contacts;');
       await tx.execute('DELETE FROM relay_queue;');
+      await tx.execute('DELETE FROM relay_seen;');
       await tx.execute('DELETE FROM mesh_peers;');
       await tx.execute(
         'INSERT OR IGNORE INTO chats (id, name, lastMessage, unreadCount, updatedAt) VALUES (?, ?, ?, ?, ?);',
@@ -503,7 +519,7 @@ export const DatabaseService = {
     if (!Number.isFinite(cutoff) || cutoff <= 0) {
       throw new Error('cutoff must be a positive timestamp');
     }
-    const where = `mediaUrl IS NOT NULL AND timestamp < ? AND chatId != ? AND status NOT IN ('pending', 'failed', 'mesh')`;
+    const where = `mediaUrl IS NOT NULL AND timestamp < ? AND chatId != ? AND status NOT IN ('pending', 'failed', 'mesh', 'searching')`;
     const params = [cutoff, SAVED_CHAT_ID];
     let ids: string[] = [];
     let mediaUrls: string[] = [];
@@ -793,7 +809,7 @@ export const DatabaseService = {
         entry.recipient,
         entry.payload,
         entry.envelope,
-        entry.hops,
+        entry.hopCount,
         entry.createdAt,
       ],
     );
@@ -815,7 +831,7 @@ export const DatabaseService = {
       recipient: row.recipient ? String(row.recipient) : null,
       payload: String(row.payload ?? ''),
       envelope: row.envelope ? String(row.envelope) : null,
-      hops: Number(row.hops ?? 0),
+      hopCount: Number(row.hops ?? 0),
       createdAt: Number(row.createdAt),
     }));
   },
@@ -836,6 +852,42 @@ export const DatabaseService = {
     await getDatabase().execute(
       'DELETE FROM relay_queue WHERE createdAt < ?;',
       [before],
+    );
+  },
+
+  /** id наших сообщений, которые ещё ждут в relay_queue. */
+  getOwnRelayMessageIds: async (): Promise<string[]> => {
+    const result = await getDatabase().execute(
+      "SELECT id FROM relay_queue WHERE kind = 'own';",
+    );
+    return result.rows.map(row => String(row.id).slice('own-'.length));
+  },
+
+  hasSeenRelay: async (envelopeId: string): Promise<boolean> => {
+    const result = await getDatabase().execute(
+      'SELECT envelopeId FROM relay_seen WHERE envelopeId = ? LIMIT 1;',
+      [envelopeId],
+    );
+    return result.rows.length > 0;
+  },
+
+  markRelaySeen: async (envelopeId: string, seenAt: number): Promise<void> => {
+    await getDatabase().execute(
+      'INSERT OR IGNORE INTO relay_seen (envelopeId, seenAt) VALUES (?, ?);',
+      [envelopeId, seenAt],
+    );
+  },
+
+  purgeRelaySeen: async (before: number): Promise<void> => {
+    const database = getDatabase();
+    await database.execute('DELETE FROM relay_seen WHERE seenAt < ?;', [
+      before,
+    ]);
+    // Потолок: потерять старую отметку безопаснее, чем дать телефону рядом
+    // раздувать таблицу. Лишняя копия отсеется по id сообщения.
+    await database.execute(
+      'DELETE FROM relay_seen WHERE envelopeId NOT IN (SELECT envelopeId FROM relay_seen ORDER BY seenAt DESC LIMIT ?);',
+      [MAX_RELAY_SEEN_ROWS],
     );
   },
 

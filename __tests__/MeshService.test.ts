@@ -28,7 +28,7 @@ const makePhone = (deviceId: string, wallet: Wallet): Phone => {
 };
 
 const startPhone = async (phone: Phone) => {
-  await phone.mesh.start(message => phone.inbox.push(message));
+  await phone.mesh.start(message => void phone.inbox.push(message));
 };
 
 const flush = () => new Promise(resolve => setImmediate(resolve));
@@ -65,7 +65,9 @@ it('delivers a message to the right phone and proves who sent it', async () => {
   await alice.mesh.sendMessage(bobWallet.address, message());
   await flush();
 
-  expect(bob.inbox).toEqual([{ from: aliceWallet.address, ...message() }]);
+  expect(bob.inbox).toEqual([
+    { from: aliceWallet.address, ...message(), hopCount: 0 },
+  ]);
   expect(alice.inbox).toEqual([]);
 });
 
@@ -198,8 +200,8 @@ describe('starting and stopping', () => {
     const { phone, inbox } = newPhone('carol-phone');
 
     await Promise.all([
-      phone.mesh.start(incoming => inbox.push(incoming)),
-      phone.mesh.start(incoming => inbox.push(incoming)),
+      phone.mesh.start(incoming => void inbox.push(incoming)),
+      phone.mesh.start(incoming => void inbox.push(incoming)),
     ]);
 
     // На inbox один слушатель: второй старт доставлял бы каждое сообщение дважды.
@@ -224,7 +226,7 @@ describe('starting and stopping', () => {
 
     const first = phone.mesh.start(() => {});
     await phone.mesh.stop();
-    await phone.mesh.start(incoming => inbox.push(incoming));
+    await phone.mesh.start(incoming => void inbox.push(incoming));
     await first;
 
     expect(state('erin-phone')?.advertising).toBe(true);

@@ -21,6 +21,14 @@ import {
   type PeerHello,
 } from './MeshCrypto';
 import {
+  RELAY_SEEN_TTL_MS,
+  RELAY_TTL_MS,
+  acceptsHopCount,
+  canForward,
+  isFreshSignedTime,
+  shouldProbePeer,
+} from './MeshRelayPolicy';
+import {
   MAX_RELAY_HOPS,
   decodeRelayFrame,
   encodeRelayFrame,
@@ -96,11 +104,8 @@ export const INBOX_UUID = '5220934f-26cd-4f71-b23b-094cddbae966';
 export const RELAY_UUID = '9b1c6a52-4f0e-4d8a-9e57-3c1f0d2b7a64';
 const HELLO_PART_BYTES = 20;
 
-// Ретрансляция (см. MeshRelayCrypto). Столько запись живёт на каждом
-// телефоне. 48 часов: достаточно, чтобы курьер встретил адресата в обычной
-// жизни (дорога на работу и обратно), но не настолько долго, чтобы телефоны
-// таскали чужой мусор неделями.
-export const RELAY_TTL_MS = 48 * 60 * 60 * 1000;
+export { RELAY_TTL_MS };
+export const MAX_HOPS = MAX_RELAY_HOPS;
 // Потолок чужих конвертов, которые телефон согласен нести одновременно:
 // каждый до ~3.5 КБ, итого ≤ ~1 МБ на диске. Без потолка любой телефон
 // рядом мог бы забить нам память.
@@ -109,13 +114,14 @@ export const MAX_CARRIED_ENTRIES = 200;
 // (килобайты в секунду), а соединение держится секунды.
 const RELAY_BATCH = 20;
 const RELAY_READ_LIMIT = 200;
-// Пока приложение открыто, раз в 5 минут ищем телефоны для обмена, одним
-// коротким сканом и только при непустой очереди: сканирование расходует
-// батарею, а встречи людей длятся минуты, не секунды.
-export const RELAY_SWEEP_INTERVAL_MS = 5 * 60 * 1000;
+// Обнаружение соседей: 8 с скана каждые 30 с. Непрерывный скан Android сам
+// переводит в режим низкой скорости через 30 минут и блокирует приложение
+// после 5 запусков за 30 секунд, а батарею он съедает заметно.
+export const RELAY_SWEEP_INTERVAL_MS = 30 * 1000;
 const SWEEP_SCAN_MS = 8_000;
-// Ретранслированное сообщение, подписанное настолько «в будущем», отклоняем.
-const MAX_CLOCK_SKEW_MS = 10 * 60 * 1000;
+// Запомненные адреса устройств: Android меняет случайный адрес примерно раз в
+// 15 минут, и без потолка карта росла бы всё время работы приложения.
+const MAX_REMEMBERED_DEVICES = 512;
 
 // 15 с скана при отправке: телефон рядом обычно находится за 1–5 с, а
 // дольше пользователь ждать «пузырь с часиками» не станет — сообщение уйдёт
@@ -135,6 +141,8 @@ export type IncomingMeshMessage = {
   id: string;
   text: string;
   timestamp: number;
+  // Сколько раз конверт передали между курьерами; 0 — пришло напрямую.
+  hopCount: number;
 };
 
 export type OutgoingMeshMessage = {
@@ -147,6 +155,14 @@ export type OutgoingMeshMessage = {
 // queued: получателя рядом нет; лежит в relay_queue и уйдёт, когда в зоне
 //         окажется он сам (или телефон, который может его понести).
 export type MeshSendResult = 'delivered' | 'queued';
+
+export type RelayedListener = (messageId: string, recipient: string) => void;
+
+// Промис сообщает, удалось ли сохранить сообщение: несохранённый конверт не
+// заносим в журнал, чтобы копия от другого курьера ещё могла дойти.
+export type MeshMessageHandler = (
+  message: IncomingMeshMessage,
+) => void | Promise<boolean>;
 
 export class RecipientNotNearbyError extends Error {
   constructor() {
@@ -228,7 +244,11 @@ let epoch = 0;
 
 // Что последним просили у start(), до вызова stop(). Нужно, чтобы телефон
 // сам снова стал видимым, когда Bluetooth включат обратно.
-let wantedHandler: ((message: IncomingMeshMessage) => void) | null = null;
+let wantedHandler: MeshMessageHandler | null = null;
+// Наше сообщение из очереди ушло курьеру или адресату.
+let relayedListener: RelayedListener | null = null;
+// Когда в последний раз подключались к устройству при обходе.
+const lastProbedAt = new Map<string, number>();
 let stateSubscription: { remove: () => void } | null = null;
 
 /**
@@ -290,9 +310,11 @@ const watchAppState = () => {
  * сообщения. Можно звать повторно: вызовы во время старта делят его.
  */
 export const start = (
-  onMessage: (message: IncomingMeshMessage) => void,
+  onMessage: MeshMessageHandler,
+  onRelayed?: RelayedListener,
 ): Promise<void> => {
   wantedHandler = onMessage;
+  relayedListener = onRelayed ?? null;
   watchBluetoothState();
   watchAppState();
   if (peripheral) {
@@ -310,7 +332,7 @@ export const start = (
 };
 
 const startPeripheral = async (
-  onMessage: (message: IncomingMeshMessage) => void,
+  onMessage: MeshMessageHandler,
 ): Promise<void> => {
   const startedAt = epoch;
   await ensurePermissions();
@@ -379,6 +401,7 @@ const startPeripheral = async (
           id: payload.id,
           text: payload.text,
           timestamp: payload.timestamp,
+          hopCount: 0,
         });
       } catch {
         // Мусор, подделка или не нам. Байты не логируем.
@@ -414,6 +437,7 @@ const startPeripheral = async (
 /** Останавливает рекламу и приём, перестаёт следить за Bluetooth. */
 export const stop = async (): Promise<void> => {
   wantedHandler = null;
+  relayedListener = null;
   stateSubscription?.remove();
   stateSubscription = null;
   if (appStateSubscription) {
@@ -433,6 +457,7 @@ const teardown = async (): Promise<void> => {
   }
   // Отменённый старт не должен достаться следующему вызову.
   starting = null;
+  lastProbedAt.clear();
   // При перезапуске подписываем новый сеанс (кошелёк мог смениться).
   session = null;
   stopListening?.();
@@ -494,6 +519,7 @@ const findPeer = (
   address: string | null,
   visit?: (peer: Peer) => Promise<void>,
   timeoutMs: number = SCAN_TIMEOUT_MS,
+  shouldProbe?: (deviceId: string) => boolean,
 ): Promise<Peer> =>
   new Promise((resolve, reject) => {
     const tried = new Set<string>();
@@ -524,7 +550,12 @@ const findPeer = (
           finish(new Error('Bluetooth scan failed'));
           return;
         }
-        if (!device || done || tried.has(device.id)) {
+        if (
+          !device ||
+          done ||
+          tried.has(device.id) ||
+          shouldProbe?.(device.id) === false
+        ) {
           return;
         }
         tried.add(device.id);
@@ -579,6 +610,11 @@ const writeFrame = async (
 
 const ownEntryId = (messageId: string) => `own-${messageId}`;
 
+// Тег входит в ключ, потому что он открыт и никем не подписан: иначе копия с
+// подменённым тегом заняла бы место настоящей и та была бы отброшена.
+const seenKey = (tag: string, envelope: Uint8Array): string =>
+  `${tag}-${envelopeId(envelope)}`;
+
 // id записи -> адреса кошельков, которым её уже передали в этом сеансе
 // приложения: один и тот же конверт не пишем одному курьеру по кругу.
 const handedOver = new Map<string, Set<string>>();
@@ -613,6 +649,8 @@ const envelopeFor = async (entry: RelayEntry): Promise<Uint8Array | null> => {
     to: entry.recipient,
   });
   await DatabaseService.setRelayEnvelope(entry.id, toBase64(envelope));
+  // Иначе курьер вернул бы нам наше же сообщение как чужое.
+  await DatabaseService.markRelaySeen(seenKey(entry.tag, envelope), Date.now());
   return envelope;
 };
 
@@ -631,13 +669,21 @@ const queueOwn = async (
       timestamp: message.timestamp,
     }),
     envelope: null,
-    hops: 0,
+    hopCount: 0,
     createdAt: Date.now(),
   };
   await DatabaseService.enqueueRelay(entry);
+  // Есть что передать: соседей снова стоит спросить, не дожидаясь паузы.
+  lastProbedAt.clear();
   // Слишком длинное для ретрансляции или ключ неизвестен: сообщение всё
   // равно ждёт получателя.
   await envelopeFor(entry).catch(() => null);
+};
+
+const notifyRelayed = (entry: RelayEntry): void => {
+  if (entry.kind === 'own' && entry.recipient) {
+    relayedListener?.(entry.id.slice('own-'.length), entry.recipient);
+  }
 };
 
 const deliverEntry = async (
@@ -664,7 +710,7 @@ const deliverEntry = async (
     peer,
     RELAY_UUID,
     encodeRelayFrame(
-      entry.hops,
+      entry.hopCount,
       bytesOfHex(entry.tag),
       fromBase64(entry.envelope),
     ),
@@ -702,11 +748,12 @@ const exchangeWithPeer = async (
         await deliverEntry(ble, peer, own, entry);
         await DatabaseService.deleteRelayEntry(entry.id);
         handedOver.delete(entry.id);
+        notifyRelayed(entry);
         continue;
       }
       if (
         handed >= RELAY_BATCH ||
-        entry.hops >= MAX_RELAY_HOPS ||
+        !canForward(entry.hopCount) ||
         handedOver.get(entry.id)?.has(peerAddress)
       ) {
         continue;
@@ -719,8 +766,11 @@ const exchangeWithPeer = async (
         ble,
         peer,
         RELAY_UUID,
-        encodeRelayFrame(entry.hops + 1, bytesOfHex(entry.tag), envelope),
+        encodeRelayFrame(entry.hopCount + 1, bytesOfHex(entry.tag), envelope),
       );
+      if (!handedOver.has(entry.id)) {
+        notifyRelayed(entry);
+      }
       handedOver.set(
         entry.id,
         (handedOver.get(entry.id) ?? new Set()).add(peerAddress),
@@ -745,47 +795,57 @@ const exchangeWithPeer = async (
  */
 const receiveRelayFrame = async (
   frame: Uint8Array,
-  onMessage: (message: IncomingMeshMessage) => void,
+  onMessage: MeshMessageHandler,
 ): Promise<void> => {
   const decoded = decodeRelayFrame(frame);
-  if (!decoded || decoded.hops > MAX_RELAY_HOPS) {
+  if (!decoded || !acceptsHopCount(decoded.hopCount)) {
+    return;
+  }
+  // Один и тот же конверт принимаем один раз: сообщение не ходит по кругу и не
+  // возвращается после доставки или ручного удаления.
+  const tag = hexOf(decoded.tag);
+  const seenId = seenKey(tag, decoded.envelope);
+  if (await DatabaseService.hasSeenRelay(seenId)) {
     return;
   }
   const wallet = await loadWallet();
-  const tag = hexOf(decoded.tag);
   if (tag === routingTagHex(wallet.address)) {
     const { from, payload } = openEnvelope(wallet, decoded.envelope);
-    // Подписанное время ограничивает, сколько курьер может переигрывать
-    // конверт (например, после того как сообщение здесь удалили): каждый из
-    // максимум MAX_RELAY_HOPS + 1 телефонов держит его до RELAY_TTL_MS.
+    // Курьеры считают срок от получения и могут держать конверт дольше, поэтому
+    // общий срок проверяем здесь, по времени, которое они подделать не могут.
     const now = Date.now();
-    if (
-      payload.timestamp < now - (MAX_RELAY_HOPS + 1) * RELAY_TTL_MS ||
-      payload.timestamp > now + MAX_CLOCK_SKEW_MS
-    ) {
+    if (!isFreshSignedTime(payload.timestamp, now)) {
       return;
     }
-    onMessage({
+    const stored = await onMessage({
       from,
       id: payload.id,
       text: payload.text,
       timestamp: payload.timestamp,
+      hopCount: decoded.hopCount,
     });
+    // Только после проверки подписи и сохранения: мусор не раздувает журнал, а
+    // несохранённое сообщение сможет дойти с другой копией.
+    if (stored !== false) {
+      await DatabaseService.markRelaySeen(seenId, now);
+    }
     return;
   }
   if ((await DatabaseService.countRelay('carried')) >= MAX_CARRIED_ENTRIES) {
     return;
   }
   await DatabaseService.enqueueRelay({
-    id: `carried-${envelopeId(decoded.envelope)}`,
+    id: `carried-${seenId}`,
     kind: 'carried',
     tag,
     recipient: null,
     payload: '',
     envelope: toBase64(decoded.envelope),
-    hops: decoded.hops,
+    hopCount: decoded.hopCount,
     createdAt: Date.now(),
   });
+  await DatabaseService.markRelaySeen(seenId, Date.now());
+  lastProbedAt.clear();
 };
 
 // Relay-кадры обрабатываются по одному, иначе пачка одновременных кадров
@@ -794,7 +854,7 @@ let relayReceiveQueue: Promise<void> = Promise.resolve();
 
 const receiveRelayFrameInOrder = (
   frame: Uint8Array,
-  onMessage: (message: IncomingMeshMessage) => void,
+  onMessage: MeshMessageHandler,
 ): Promise<void> => {
   const result = relayReceiveQueue.then(() =>
     receiveRelayFrame(frame, onMessage),
@@ -809,25 +869,37 @@ const runExclusive = <T>(job: () => Promise<T>): Promise<T> => {
   return result;
 };
 
+const claimProbe = (deviceId: string, hasQueuedEntries: boolean): boolean => {
+  const now = Date.now();
+  if (!shouldProbePeer(lastProbedAt.get(deviceId), now, hasQueuedEntries)) {
+    return false;
+  }
+  if (lastProbedAt.size >= MAX_REMEMBERED_DEVICES) {
+    lastProbedAt.clear();
+  }
+  lastProbedAt.set(deviceId, now);
+  return true;
+};
+
 /**
- * Один короткий скан, который доставляет или передаёт сообщения из очереди
- * всем телефонам в зоне. При пустой очереди ничего не делает. Выполняется
- * между отправками, никогда одновременно с ними.
+ * Один короткий скан: находит соседей, запоминает ключи их кошельков и отдаёт
+ * им сообщения из очереди. С пустой очередью только обнаруживает и ничего не
+ * пишет. Выполняется между отправками, никогда одновременно с ними.
  */
 export const relaySweep = (): Promise<void> =>
   runExclusive(async () => {
-    if ((await DatabaseService.countRelay()) === 0) {
-      return;
-    }
     await ensurePermissions();
     const ble = getManager();
     await ensurePoweredOn(ble);
     const own = await getSession();
+    await DatabaseService.purgeRelaySeen(Date.now() - RELAY_SEEN_TTL_MS);
+    const hasQueuedEntries = (await DatabaseService.countRelay()) > 0;
     await findPeer(
       ble,
       null,
       peer => exchangeWithPeer(ble, peer, own),
       SWEEP_SCAN_MS,
+      deviceId => claimProbe(deviceId, hasQueuedEntries),
     ).catch(() => {});
   });
 

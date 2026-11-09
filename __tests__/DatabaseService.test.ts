@@ -215,9 +215,43 @@ describe('relay queue (mesh store-and-forward)', () => {
     recipient: '0xabc',
     payload: '{"id":"m1"}',
     envelope: null,
-    hops: 0,
+    hopCount: 0,
     createdAt: 1000,
   };
+
+  it('lists our own messages still waiting in the relay queue', async () => {
+    execute.mockClear();
+    execute.mockResolvedValueOnce({
+      rows: [{ id: 'own-m1' }, { id: 'own-m2' }],
+    });
+    await expect(DatabaseService.getOwnRelayMessageIds()).resolves.toEqual([
+      'm1',
+      'm2',
+    ]);
+  });
+
+  it('remembers relayed envelopes it has already seen', async () => {
+    execute.mockClear();
+    execute.mockResolvedValueOnce({ rows: [{ id: 'env-1' }] });
+    await expect(DatabaseService.hasSeenRelay('env-1')).resolves.toBe(true);
+    execute.mockResolvedValueOnce({ rows: [] });
+    await expect(DatabaseService.hasSeenRelay('env-2')).resolves.toBe(false);
+
+    await DatabaseService.markRelaySeen('env-2', 500);
+    await DatabaseService.purgeRelaySeen(400);
+
+    const calls = execute.mock.calls;
+    expect(calls[2]).toEqual([
+      'INSERT OR IGNORE INTO relay_seen (envelopeId, seenAt) VALUES (?, ?);',
+      ['env-2', 500],
+    ]);
+    expect(calls[3]).toEqual([
+      'DELETE FROM relay_seen WHERE seenAt < ?;',
+      [400],
+    ]);
+    // Потолок: враждебный телефон рядом не должен раздувать журнал.
+    expect(String(calls[4][0])).toContain('ORDER BY seenAt DESC LIMIT ?');
+  });
 
   it('switches the database to WAL on init', async () => {
     execute.mockClear();
@@ -235,6 +269,7 @@ describe('relay queue (mesh store-and-forward)', () => {
       .join('\n');
     expect(statements).toContain('CREATE TABLE IF NOT EXISTS relay_queue');
     expect(statements).toContain('CREATE TABLE IF NOT EXISTS mesh_peers');
+    expect(statements).toContain('CREATE TABLE IF NOT EXISTS relay_seen');
     expect(statements).toContain('CREATE TABLE IF NOT EXISTS contacts');
     // Старые базы получают колонку миграцией, а не вместе с CREATE TABLE.
     expect(statements).toContain('ADD COLUMN isPinned');
@@ -321,6 +356,7 @@ describe('first launch and sign-out', () => {
       'DELETE FROM chat_participants;',
       'DELETE FROM contacts;',
       'DELETE FROM relay_queue;',
+      'DELETE FROM relay_seen;',
       'DELETE FROM mesh_peers;',
       expect.stringContaining('INSERT OR IGNORE INTO chats'),
     ]);

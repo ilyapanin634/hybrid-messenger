@@ -15,13 +15,27 @@ type Phone = {
   inbox: IncomingMeshMessage[];
   queue: Map<string, RelayEntry>;
   peerKeys: Map<string, string>;
+  seen: Map<string, number>;
+  relayed: [string, string][];
 };
 
 // relay_queue / mesh_peers в памяти вместо SQLite.
 const makeDatabase = (
   queue: Map<string, RelayEntry>,
   peerKeys: Map<string, string>,
+  seen: Map<string, number>,
 ) => ({
+  hasSeenRelay: async (id: string) => seen.has(id),
+  markRelaySeen: async (id: string, at: number) => {
+    seen.set(id, at);
+  },
+  purgeRelaySeen: async (before: number) => {
+    for (const [id, at] of seen) {
+      if (at < before) {
+        seen.delete(id);
+      }
+    }
+  },
   enqueueRelay: async (entry: RelayEntry) => {
     if (!queue.has(entry.id)) {
       queue.set(entry.id, { ...entry });
@@ -62,6 +76,7 @@ const makePhone = (id: string): Phone => {
   const wallet = new Wallet(Wallet.createRandom().privateKey);
   const queue = new Map<string, RelayEntry>();
   const peerKeys = new Map<string, string>();
+  const seen = new Map<string, number>();
   radio.self = id;
   let mesh!: MeshModule;
   jest.isolateModules(() => {
@@ -69,15 +84,18 @@ const makePhone = (id: string): Phone => {
       loadWallet: async () => wallet,
     }));
     jest.doMock('../src/services/DatabaseService', () => ({
-      DatabaseService: makeDatabase(queue, peerKeys),
+      DatabaseService: makeDatabase(queue, peerKeys, seen),
     }));
     mesh = require('../src/services/MeshService');
   });
-  return { id, wallet, mesh, inbox: [], queue, peerKeys };
+  return { id, wallet, mesh, inbox: [], queue, peerKeys, seen, relayed: [] };
 };
 
 const start = (phone: Phone) =>
-  phone.mesh.start(message => phone.inbox.push(message));
+  phone.mesh.start(
+    message => void phone.inbox.push(message),
+    (id, recipient) => phone.relayed.push([id, recipient]),
+  );
 
 const flush = async () => {
   for (let i = 0; i < 5; i++) {
@@ -146,7 +164,7 @@ it('queues a message for a recipient who is not nearby', async () => {
     id: 'own-msg-77',
     kind: 'own',
     recipient: bob.wallet.address.toLowerCase(),
-    hops: 0,
+    hopCount: 0,
   });
   // Ключ кошелька Bob неизвестен, поэтому для курьеров запечатать пока нельзя.
   expect(entry.envelope).toBeNull();
@@ -164,7 +182,9 @@ it('delivers a queued message directly when the recipient comes into range', asy
   await withFakeScan(() => alice.mesh.relaySweep());
   await flush();
 
-  expect(bob.inbox).toEqual([{ from: alice.wallet.address, ...message() }]);
+  expect(bob.inbox).toEqual([
+    { from: alice.wallet.address, ...message(), hopCount: 0 },
+  ]);
   // Доставлено, значит из очереди удалено.
   expect(alice.queue.size).toBe(0);
 });
@@ -222,7 +242,11 @@ describe('carrying for others (store-and-forward)', () => {
     await flush();
 
     const [carried] = [...carol.queue.values()];
-    expect(carried).toMatchObject({ kind: 'carried', hops: 1, payload: '' });
+    expect(carried).toMatchObject({
+      kind: 'carried',
+      hopCount: 1,
+      payload: '',
+    });
     expect(carried.recipient).toBeNull();
     // Carol не может его прочитать, и оно не для неё.
     expect(carol.inbox).toEqual([]);
@@ -241,7 +265,9 @@ describe('carrying for others (store-and-forward)', () => {
     await withFakeScan(() => carol.mesh.relaySweep());
     await flush();
 
-    expect(bob.inbox).toEqual([{ from: alice.wallet.address, ...message() }]);
+    expect(bob.inbox).toEqual([
+      { from: alice.wallet.address, ...message(), hopCount: 1 },
+    ]);
     // Доставлено адресату, и курьер его выбрасывает.
     expect(carol.queue.size).toBe(0);
   });
@@ -263,7 +289,7 @@ describe('carrying for others (store-and-forward)', () => {
     // ...а у Dave теперь копия на один хоп дальше.
     expect([...dave.queue.values()][0]).toMatchObject({
       kind: 'carried',
-      hops: 2,
+      hopCount: 2,
     });
     expect(dave.inbox).toEqual([]);
   });
@@ -290,7 +316,7 @@ describe('carrying for others (store-and-forward)', () => {
   it('stops passing a message on after the hop limit', async () => {
     const { alice, carol } = await setUp();
     const entry = [...alice.queue.values()][0];
-    entry.hops = 3;
+    entry.hopCount = alice.mesh.MAX_HOPS;
     await start(carol);
 
     await withFakeScan(() => alice.mesh.relaySweep());
@@ -311,6 +337,274 @@ describe('carrying for others (store-and-forward)', () => {
 
     expect(carol.queue.size).toBe(0);
   });
+});
+
+describe('«Вышка»: несколько телефонов подряд', () => {
+  // Alice знает ключ Bob, Bob ушёл, в очереди Alice лежит запечатанный конверт.
+  const queuedFor = async () => {
+    const alice = phone('alice');
+    const bob = phone('bob');
+    await start(alice);
+    await start(bob);
+    await alice.mesh.sendMessage(bob.wallet.address, {
+      ...message('привет'),
+      id: 'msg-1',
+    });
+    await flush();
+    await bob.mesh.stop();
+    bob.inbox.length = 0;
+    alice.relayed.length = 0;
+    await withFakeScan(() =>
+      alice.mesh.sendMessage(bob.wallet.address, message()),
+    );
+    return { alice, bob };
+  };
+
+  const sweep = async (from: Phone) => {
+    await withFakeScan(() => from.mesh.relaySweep());
+    await flush();
+  };
+
+  it('carries a message across two couriers and counts the hops', async () => {
+    const { alice, bob } = await queuedFor();
+    const carol = phone('carol');
+    const dave = phone('dave');
+    await start(carol);
+    await sweep(alice);
+    await alice.mesh.stop();
+
+    await start(dave);
+    await sweep(carol);
+    await carol.mesh.stop();
+    expect([...dave.queue.values()][0].hopCount).toBe(2);
+
+    await start(bob);
+    await sweep(dave);
+
+    expect(bob.inbox).toEqual([
+      { from: alice.wallet.address, ...message(), hopCount: 2 },
+    ]);
+  });
+
+  it('never shows a courier anything readable', async () => {
+    const { alice } = await queuedFor();
+    const carol = phone('carol');
+    await start(carol);
+    radio.writes = [];
+    await sweep(alice);
+
+    const [carried] = [...carol.queue.values()];
+    expect(carried.payload).toBe('');
+    expect(carried.recipient).toBeNull();
+    expect(
+      Buffer.from(carried.envelope!, 'base64').includes(
+        Buffer.from(toUtf8Bytes('северных')),
+      ),
+    ).toBe(false);
+    expect(onAir().some(bytes => contains(bytes, 'северных'))).toBe(false);
+  });
+
+  it('reports the message once a courier has taken it', async () => {
+    const { alice, bob } = await queuedFor();
+    expect(alice.relayed).toEqual([]);
+    const carol = phone('carol');
+    await start(carol);
+
+    await sweep(alice);
+
+    expect(alice.relayed).toEqual([
+      ['msg-77', bob.wallet.address.toLowerCase()],
+    ]);
+  });
+
+  it('reports the message when the recipient itself is met', async () => {
+    const { alice, bob } = await queuedFor();
+    await start(bob);
+
+    await sweep(alice);
+
+    expect(alice.relayed).toEqual([
+      ['msg-77', bob.wallet.address.toLowerCase()],
+    ]);
+    expect(alice.queue.size).toBe(0);
+  });
+
+  it('a phone that delivered a message refuses the same envelope again', async () => {
+    const { alice, bob } = await queuedFor();
+    const carol = phone('carol');
+    const dave = phone('dave');
+    await start(carol);
+    await start(dave);
+    await sweep(alice);
+    await alice.mesh.stop();
+    await dave.mesh.stop();
+    expect(dave.queue.size).toBe(1);
+
+    await start(bob);
+    await sweep(carol);
+    expect(carol.queue.size).toBe(0);
+    await bob.mesh.stop();
+
+    await start(dave);
+    await sweep(dave);
+
+    expect(carol.queue.size).toBe(0);
+  });
+
+  it('the recipient opens a repeated envelope only once', async () => {
+    const { alice, bob } = await queuedFor();
+    const carol = phone('carol');
+    const dave = phone('dave');
+    await start(carol);
+    await start(dave);
+    await sweep(alice);
+    await alice.mesh.stop();
+    await dave.mesh.stop();
+
+    await start(bob);
+    await sweep(carol);
+    expect(bob.inbox).toHaveLength(1);
+    await carol.mesh.stop();
+
+    await start(dave);
+    await sweep(dave);
+
+    expect(bob.inbox).toHaveLength(1);
+  });
+
+  it('a copy with a forged tag does not block the real one', async () => {
+    const { alice, bob } = await queuedFor();
+    const carol = phone('carol');
+    const dave = phone('dave');
+    await start(carol);
+    await start(dave);
+    await sweep(alice);
+    await alice.mesh.stop();
+    await carol.mesh.stop();
+    // Dave подменяет открытый тег, Bob примет такой конверт как чужой.
+    [...dave.queue.values()][0].tag = '0011223344556677';
+
+    await start(bob);
+    await sweep(dave);
+    expect(bob.inbox).toEqual([]);
+    await dave.mesh.stop();
+
+    await start(carol);
+    await sweep(carol);
+
+    expect(bob.inbox).toHaveLength(1);
+  });
+
+  it('accepts another copy when the first could not be saved', async () => {
+    const { alice, bob } = await queuedFor();
+    const carol = phone('carol');
+    const dave = phone('dave');
+    await start(carol);
+    await start(dave);
+    await sweep(alice);
+    await alice.mesh.stop();
+    await dave.mesh.stop();
+
+    await bob.mesh.start(async received => {
+      bob.inbox.push(received);
+      return false;
+    });
+    await sweep(carol);
+    expect(bob.inbox).toHaveLength(1);
+    await carol.mesh.stop();
+
+    await start(dave);
+    await sweep(dave);
+
+    expect(bob.inbox).toHaveLength(2);
+  });
+
+  it('the sender does not take its own message back as a courier', async () => {
+    const { alice } = await queuedFor();
+    const carol = phone('carol');
+    await start(carol);
+    await sweep(alice);
+
+    await sweep(carol);
+
+    expect([...alice.queue.keys()]).toEqual(['own-msg-77']);
+  });
+
+  it('drops a message that made more than the allowed hops', async () => {
+    const { alice, bob } = await queuedFor();
+    const carol = phone('carol');
+    await start(carol);
+    await sweep(alice);
+    await alice.mesh.stop();
+    [...carol.queue.values()][0].hopCount = alice.mesh.MAX_HOPS + 1;
+
+    await start(bob);
+    await sweep(carol);
+
+    expect(bob.inbox).toEqual([]);
+  });
+});
+
+describe('peer discovery', () => {
+  it('finds neighbours with an empty queue and writes nothing', async () => {
+    const alice = phone('alice');
+    const bob = phone('bob');
+    await start(alice);
+    await start(bob);
+    radio.writes = [];
+
+    await withFakeScan(() => alice.mesh.relaySweep());
+
+    expect(alice.peerKeys.has(bob.wallet.address.toLowerCase())).toBe(true);
+    expect(radio.writes).toHaveLength(0);
+  });
+
+  it('does not reconnect to a neighbour it has just asked', async () => {
+    const alice = phone('alice');
+    const bob = phone('bob');
+    await start(alice);
+    await start(bob);
+    await withFakeScan(() => alice.mesh.relaySweep());
+    radio.reads = [];
+
+    await withFakeScan(() => alice.mesh.relaySweep());
+
+    expect(radio.reads).toHaveLength(0);
+  });
+
+  it('asks again as soon as there is something new to pass on', async () => {
+    const alice = phone('alice');
+    const bob = phone('bob');
+    const carol = phone('carol');
+    await start(alice);
+    await start(carol);
+    await withFakeScan(() => alice.mesh.relaySweep());
+
+    await withFakeScan(() =>
+      alice.mesh.sendMessage(bob.wallet.address, message()),
+    );
+    radio.reads = [];
+    await withFakeScan(() => alice.mesh.relaySweep());
+
+    expect(radio.reads.length).toBeGreaterThan(0);
+  });
+});
+
+it('still delivers an entry that is just inside the TTL', async () => {
+  const alice = phone('alice');
+  const bob = phone('bob');
+  await start(alice);
+  await withFakeScan(() =>
+    alice.mesh.sendMessage(bob.wallet.address, message()),
+  );
+  [...alice.queue.values()][0].createdAt =
+    Date.now() - alice.mesh.RELAY_TTL_MS + 60 * 60 * 1000;
+
+  await start(bob);
+  await withFakeScan(() => alice.mesh.relaySweep());
+  await flush();
+
+  expect(bob.inbox).toHaveLength(1);
 });
 
 it('drops expired entries', async () => {
@@ -375,17 +669,6 @@ it('forgetQueuedMessage removes our own queued message', async () => {
   await alice.mesh.forgetQueuedMessage('msg-77');
 
   expect(alice.queue.size).toBe(0);
-});
-
-it('a sweep with an empty queue does not even scan', async () => {
-  const alice = phone('alice');
-  await start(alice);
-  radio.writes = [];
-  radio.reads = [];
-
-  await alice.mesh.relaySweep();
-
-  expect(onAir()).toHaveLength(0);
 });
 
 it('still rejects (and queues nothing) when Bluetooth is off', async () => {

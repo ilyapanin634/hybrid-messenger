@@ -46,12 +46,12 @@ import {
 //   key      = HKDF-SHA256(x-координата ECDH(ephemeral, ключ кошелька
 //                          получателя),
 //                          salt = SHA-256(ephemeral | ключ получателя))
-//   relay-кадр (BLE, RELAY_UUID) = hops(1) | routingTag(8) | envelope
+//   relay-кадр (BLE, RELAY_UUID) = hopCount(1) | routingTag(8) | envelope
 
 export const RELAY_VERSION = 1;
 export const ROUTING_TAG_BYTES = 8;
 // Сколько телефонов может нести сообщение, прежде чем оно дойдёт до получателя.
-export const MAX_RELAY_HOPS = 3;
+export const MAX_RELAY_HOPS = 10;
 // Чтобы relay-кадр укладывался в лимит размера mesh-кадра (MeshCrypto).
 export const MAX_ENVELOPE_PLAINTEXT = 3500;
 
@@ -202,27 +202,27 @@ export const openEnvelope = (
 };
 
 export const encodeRelayFrame = (
-  hops: number,
+  hopCount: number,
   tag: Uint8Array,
   envelope: Uint8Array,
 ): Uint8Array => {
-  if (!Number.isInteger(hops) || hops < 0 || hops > 255) {
+  if (!Number.isInteger(hopCount) || hopCount < 0 || hopCount > 255) {
     throw new Error('Invalid hop count');
   }
   if (tag.length !== ROUTING_TAG_BYTES) {
     throw new Error('Invalid routing tag');
   }
-  return bytesConcat(new Uint8Array([hops]), tag, envelope);
+  return bytesConcat(new Uint8Array([hopCount]), tag, envelope);
 };
 
 export const decodeRelayFrame = (
   frame: Uint8Array,
-): { hops: number; tag: Uint8Array; envelope: Uint8Array } | null => {
+): { hopCount: number; tag: Uint8Array; envelope: Uint8Array } | null => {
   if (frame.length <= 1 + ROUTING_TAG_BYTES + HEADER_LENGTH) {
     return null;
   }
   return {
-    hops: frame[0],
+    hopCount: frame[0],
     tag: frame.slice(1, 1 + ROUTING_TAG_BYTES),
     envelope: frame.slice(1 + ROUTING_TAG_BYTES),
   };

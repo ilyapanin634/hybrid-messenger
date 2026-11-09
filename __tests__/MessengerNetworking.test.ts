@@ -17,6 +17,7 @@ import { saveBase64 } from '../src/services/MediaService';
 import {
   XMTP_RETRY_MS,
   flushPendingMessages,
+  startMesh,
   startServices,
   stopServices,
   receiveMeshMessage,
@@ -280,6 +281,7 @@ describe('local notifications (task 2)', () => {
       id: 'm1',
       text: 'по блютусу',
       timestamp: 1,
+      hopCount: 0,
     });
     await settle();
 
@@ -394,11 +396,115 @@ describe('IPFS files (task 3)', () => {
 });
 
 describe('relay queue (task 4)', () => {
-  it('a message queued for relaying counts as handed to the mesh', async () => {
+  it('a message waiting for a path is marked as searching', async () => {
     setNetwork(false);
     (MeshService.sendMessage as jest.Mock).mockResolvedValue('queued');
 
+    expect(await sendMessage('chat-a', 'привет')).toBe('searching');
+  });
+
+  it('a message found directly stays a Bluetooth message', async () => {
+    setNetwork(false);
+    (MeshService.sendMessage as jest.Mock).mockResolvedValue('delivered');
+
     expect(await sendMessage('chat-a', 'привет')).toBe('mesh');
+  });
+
+  it('becomes sent once a courier or the recipient has taken it', async () => {
+    const peer = useChatStore
+      .getState()
+      .chats.find(chat => chat.id === 'chat-a')!.peerAddress!;
+    useChatStore.setState({
+      messages: {
+        'chat-a': [
+          {
+            id: 'msg-r',
+            text: 'в пути',
+            senderId: 'me',
+            timestamp: 1,
+            status: 'searching',
+          },
+        ],
+      },
+    });
+    (MeshService.start as jest.Mock).mockClear().mockResolvedValue(undefined);
+
+    await startMesh();
+    (MeshService.start as jest.Mock).mock.calls[0][1](
+      'msg-r',
+      peer.toLowerCase(),
+    );
+    await new Promise(resolve => setImmediate(resolve));
+
+    const [stored] = useChatStore.getState().messages['chat-a'];
+    expect(stored.status).toBe('sent');
+  });
+
+  describe('a message a courier took', () => {
+    const taken: Message = {
+      id: 'msg-c',
+      text: 'у курьера',
+      senderId: 'me',
+      timestamp: 1,
+      status: 'sent',
+    };
+
+    beforeEach(() => {
+      useChatStore.setState({ messages: { 'chat-a': [taken] } });
+    });
+
+    it('is still sent over XMTP while it waits in the relay queue', async () => {
+      jest
+        .spyOn(DatabaseService, 'getOwnRelayMessageIds')
+        .mockResolvedValue(['msg-c']);
+      (XMTPService.sendMessage as jest.Mock).mockResolvedValue('xmtp-id');
+
+      await flushPendingMessages();
+
+      expect(MeshService.forgetQueuedMessage).toHaveBeenCalledWith('msg-c');
+    });
+
+    it('does not turn red when that XMTP attempt fails', async () => {
+      jest
+        .spyOn(DatabaseService, 'getOwnRelayMessageIds')
+        .mockResolvedValue(['msg-c']);
+      (XMTPService.sendMessage as jest.Mock).mockRejectedValue(new Error('x'));
+
+      await flushPendingMessages();
+
+      expect(useChatStore.getState().messages['chat-a'][0].status).toBe('sent');
+    });
+
+    it('is left alone once it is no longer queued', async () => {
+      jest
+        .spyOn(DatabaseService, 'getOwnRelayMessageIds')
+        .mockResolvedValue([]);
+
+      await flushPendingMessages();
+
+      expect(MeshService.forgetQueuedMessage).not.toHaveBeenCalled();
+    });
+  });
+
+  it('still retries a searching message over XMTP', async () => {
+    useChatStore.setState({
+      messages: {
+        'chat-a': [
+          {
+            id: 'msg-s',
+            text: 'ищу путь',
+            senderId: 'me',
+            timestamp: 1,
+            status: 'searching',
+          },
+        ],
+      },
+    });
+    (XMTPService.sendMessage as jest.Mock).mockResolvedValue('xmtp-id');
+
+    await flushPendingMessages();
+
+    expect(MeshService.forgetQueuedMessage).toHaveBeenCalledWith('msg-s');
   });
 
   it('drops a message from the relay queue once it went out over XMTP', async () => {

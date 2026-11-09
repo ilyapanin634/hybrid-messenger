@@ -302,6 +302,7 @@ describe('receiving over the mesh', () => {
     id: 'msg-1',
     text: 'Hello from Bluetooth',
     timestamp: 1,
+    hopCount: 0,
     ...overrides,
   });
 
@@ -1199,6 +1200,7 @@ describe('duplicates between Bluetooth and XMTP', () => {
     id,
     text,
     timestamp: Date.now(),
+    hopCount: 0,
   });
   const viaXMTP = (extra: Record<string, unknown> = {}) => ({
     id: 'xmtp-own-id',

@@ -541,7 +541,9 @@ describe('DatabaseService media queries', () => {
     ];
     for (const [sql, params] of [select, update]) {
       expect(sql).toContain('chatId != ?');
-      expect(sql).toContain("status NOT IN ('pending', 'failed', 'mesh')");
+      expect(sql).toContain(
+        "status NOT IN ('pending', 'failed', 'mesh', 'searching')",
+      );
       expect(params).toEqual([NOW, SAVED_CHAT_ID]);
     }
     expect(update[0]).toContain('SET mediaUrl = NULL');

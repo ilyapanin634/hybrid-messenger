@@ -36,7 +36,15 @@ import {
 // failed — отправить не удалось.
 // read — получатель прочитал. Пока этот статус никто не ставит: нужны
 // уведомления о прочтении от собеседника.
-export type MessageStatus = 'pending' | 'sent' | 'mesh' | 'failed' | 'read';
+// searching: получателя нет рядом, сообщение ждёт в relay_queue курьера или
+// встречи с адресатом («Вышка»).
+export type MessageStatus =
+  | 'pending'
+  | 'sent'
+  | 'mesh'
+  | 'searching'
+  | 'failed'
+  | 'read';
 
 // Тип вложения: от него зависит, как пузырь его рисует.
 export type MediaKind = 'image' | 'video' | 'audio' | 'file';
